@@ -1,0 +1,30 @@
+name: SangIT SEO Rendered Pilot
+on:
+  push:
+    branches: ['qa/seo-p2b']
+    paths:
+      - '.github/workflows/seo-rendered-pilot.yml'
+      - 'qa/seo-rendered-pilot/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: seo-rendered-pilot-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/qa/seo-p2b'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install pinned browser controller
+        run: |
+          python3 -m venv "$RUNNER_TEMP/seo-browser"
+          "$RUNNER_TEMP/seo-browser/bin/pip" install --disable-pip-version-check playwright==1.51.0
+          google-chrome --version
+      - name: Observe public article links (GET-only, positive evidence)
+        run: |
+          "$RUNNER_TEMP/seo-browser/bin/python" qa/seo-rendered-pilot/observe.py
