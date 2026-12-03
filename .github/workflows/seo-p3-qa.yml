@@ -40,3 +40,4 @@ jobs:
           echo 'bd0253d8069fc4464b97d88450db72bbccff40868e4b991c0949b55983feb428  keyword-provider-observed.php' | sha256sum -c -
           php test-provider-claims.php
           sha256sum claim-observed.json test-provider-claims.php
+          sha256sum inventory-evidence.php inventory-observed.json test-evidence.php

@@ -60,3 +60,52 @@ $posts[71561]->post_content=str_repeat('<a href="/x">x</a>',201);ck(row(go(),715
 $reads=0;$drift=13;ck(go()['status']==='blocked','mid-run drift');$drift=0;
 ck(go()['status']==='preview','recovery');ck($writes===0,'zero forbidden calls');
 echo "P3B QA $n/$n\n";
+
+require __DIR__.'/inventory-evidence.php';
+$n=0;$inventoryCalls=0;$inventoryMode='normal';$inventoryIds=['publish'=>array_keys($posts),'draft'=>[91001,91002],'pending'=>[],'future'=>[],'private'=>[91003]];
+foreach($inventoryIds as &$ids)sort($ids,SORT_NUMERIC);unset($ids);
+function get_posts($a){
+ global $inventoryCalls,$inventoryMode,$inventoryIds;
+ $inventoryCalls++;
+ if($a['post_type']!=='post'||$a['fields']!=='ids'||$a['orderby']!=='ID'||$a['order']!=='ASC'||$a['cache_results']!==false||$a['update_post_meta_cache']!==false||$a['update_post_term_cache']!==false||$a['suppress_filters']!==true)throw new RuntimeException('query contract');
+ $ids=$inventoryIds[$a['post_status']];
+ if($inventoryMode==='duplicate'&&$a['post_status']==='publish')$ids[]=$ids[count($ids)-1];
+ if($inventoryMode==='unsorted'&&$a['post_status']==='publish')$ids=array_reverse($ids);
+ if($inventoryMode==='status_overlap'&&$a['post_status']==='draft')$ids=[$inventoryIds['publish'][0]];
+ if($inventoryMode==='oversize'&&$a['post_status']==='publish')$ids=range(1,5001);
+ if($inventoryMode==='invalid_id'&&$a['post_status']==='publish')$ids=['01'];
+ if($inventoryMode==='overflow_id'&&$a['post_status']==='publish')$ids=['999999999999999999999999999'];
+ if($inventoryMode==='strings')$ids=array_map('strval',$ids);
+ if($inventoryMode==='drift'&&$inventoryCalls>5&&$a['post_status']==='draft')$ids[] = 91004;
+ return array_slice($ids,0,$a['posts_per_page']);
+}
+function observe(){global $now,$inventoryCalls;$inventoryCalls=0;return AISEOS_SEO_Content_Inventory_Evidence::observe($now,manifest($now));}
+$ledger=json_decode(file_get_contents(__DIR__.'/inventory-observed.json'),true);
+$reconciled=AISEOS_SEO_Content_Inventory_Evidence::reconcile_pages($ledger['page_ids'],$ledger['reported_total']);
+ck($reconciled['rows']===2207&&$reconciled['unique_ids']===2170&&$reconciled['duplicate_ids']===37&&$reconciled['duplicate_occurrences']===37,'actual observed inventory regression');
+ck($reconciled['status']==='blocked'&&$reconciled['duplicate_scope_complete']===false,'duplicated inventory fails closed');
+$r=AISEOS_SEO_Content_Inventory_Evidence::reconcile_pages([[1,2],[3]],3,2);
+ck($r['status']==='observed'&&$r['duplicate_scope_complete']===false,'valid IDs not semantic clearance');
+ck(AISEOS_SEO_Content_Inventory_Evidence::reconcile_pages([[1,2]],3,2)['reason']==='page_accounting','missing page');
+ck(AISEOS_SEO_Content_Inventory_Evidence::reconcile_pages([[1],[2]],3,2)['reason']==='page_accounting','short page');
+ck(AISEOS_SEO_Content_Inventory_Evidence::reconcile_pages([[1,'2']],2,2)['reason']==='invalid_id','invalid ID type');
+ck(AISEOS_SEO_Content_Inventory_Evidence::reconcile_pages([],5001)['status']==='blocked','reconcile cap');
+$r=observe();ck($r['status']==='preview','actual P3B integrated with membership boundary');
+ck($inventoryCalls===10,'two bounded status snapshots');
+ck($r['inventory']['counts']===['publish'=>12,'draft'=>2,'pending'=>0,'future'=>0,'private'=>1],'all five status counts');
+ck($r['inventory']['membership_repeated_equal']===true&&$r['inventory']['not_transactional']===true,'observational consistency');
+ck($r['inventory']['semantic_duplicate_verified']===false&&$r['duplicate_scope_complete']===false,'no semantic clearance');
+ck(strpos(json_encode($r),'91001')===false&&strpos(json_encode($r),'91003')===false,'unpublished IDs redacted');
+ck($r===observe(),'deterministic observation');
+foreach(['duplicate','unsorted','status_overlap','oversize','invalid_id','overflow_id'] as $mode){
+ $inventoryMode=$mode;ck(observe()['reason']==='inventory_invalid_or_limit','reject '.$mode);
+}
+$inventoryMode='strings';ck(observe()===$r,'canonical numeric strings normalized');
+$inventoryMode='drift';ck(observe()['reason']==='inventory_membership_drift','detect status membership drift');
+$inventoryMode='normal';
+$oldIds=$inventoryIds['publish'];array_shift($inventoryIds['publish']);ck(observe()['reason']==='pilot_outside_published_inventory','missing pilot membership');$inventoryIds['publish']=$oldIds;
+$host='https://other.invalid/';ck(observe()['status']==='blocked','inventory site boundary');$host='https://sangit.vn/';
+$badTax=true;ck(observe()['status']==='blocked','adapter failure propagated');$badTax=false;
+ck(observe()['status']==='preview','recovery');
+ck($writes===0,'zero forbidden writes or outbound calls');
+echo "P3 INVENTORY QA $n/$n\n";
