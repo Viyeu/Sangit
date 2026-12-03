@@ -113,3 +113,17 @@ jobs:
           php -l qa/seo-p2c/test.php
           php qa/seo-p2c/test.php "$RUNNER_TEMP/seo-qa"
           sha256sum qa/seo-p2c/class-internal-link-presentation.php qa/seo-p2c/test.php
+      - name: P2C controller mock WordPress integration
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/p2c-wp"
+          mkdir -p "$ROOT/includes" "$ROOT/admin"
+          cp "$RUNNER_TEMP/seo-qa/seo-p2a/class-internal-link-preview.php" "$ROOT/includes/"
+          cp "$RUNNER_TEMP/seo-qa/seo-p2b/class-internal-link-observations.php" "$RUNNER_TEMP/seo-qa/seo-p2b/class-internal-link-collector.php" "$ROOT/includes/"
+          cp qa/seo-p2c/class-topic-map-preview.php "$ROOT/includes/"
+          cp qa/seo-p2c/class-internal-link-presentation.php "$ROOT/admin/"
+          echo "8cb8f1f801e405cd05ab25189aa906cd95899e43a9b664cfa2cbc0ec88d1b06e  $ROOT/includes/class-topic-map-preview.php" | sha256sum -c -
+          php -l qa/seo-p2c/class-internal-link-admin.php
+          php -l qa/seo-p2c/test-controller.php
+          php qa/seo-p2c/test-controller.php "$ROOT"
+          sha256sum qa/seo-p2c/class-internal-link-admin.php qa/seo-p2c/class-internal-link-presentation.php
