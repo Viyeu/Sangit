@@ -1,0 +1,36 @@
+name: SangIT SEO P3 read-only QA
+on:
+  push:
+    branches: ['qa/seo-p3']
+    paths: ['qa/seo-p3/**', '.github/workflows/seo-p3-qa.yml']
+permissions:
+  contents: read
+jobs:
+  qa:
+    if: github.ref == 'refs/heads/qa/seo-p3'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, xml, mbstring
+          coverage: none
+      - name: Exact source reuse and isolated synthetic QA
+        run: |
+          set -euo pipefail
+          cd qa/seo-p3
+          echo '312f2a4b97736be2f0fae0b5a3af5633d440b8effa477ad124ae29836baf4514  class-content-intent.php' | sha256sum -c -
+          echo '21229b5a92d236bab64ebf9f144cf7cd4bc83d989bbcf5980e589498eddd6c2b  class-content-readiness.php' | sha256sum -c -
+          php -v
+          php -r 'if(!extension_loaded("mbstring")) exit(1);'
+          for f in *.php; do php -l "$f"; done
+          php test.php
+          sha256sum decision-preview.php test.php
