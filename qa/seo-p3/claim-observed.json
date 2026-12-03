@@ -1,0 +1,198 @@
+{
+  "schema": "sangit-p3-claim-observations/1",
+  "observed_date": "2026-12-04",
+  "scope": "selected_claims_manual_review_only",
+  "duplicate_scope_complete": false,
+  "all_claims_covered": false,
+  "execution_allowed": false,
+  "articles": [
+    {
+      "id": 71152,
+      "content_sha": "be94d5daf1eb80038cb6f7861801fded752dafe5698e6f87283da556aa5adb80",
+      "claims": [
+        [
+          "model",
+          "FTKB25ZVMV is Daikin Inverter 1 HP",
+          "supported",
+          "manufacturer",
+          "https://www.daikin.com.vn/shop/san-pham/loai-2-dan-roi/dieu-hoa-inverter-ftkb25zvmv-1hp",
+          "Product heading and indoor/outdoor model; exact model."
+        ],
+        [
+          "price",
+          "Stored article reference price VND 8740000",
+          "supported_at_observation",
+          "woocommerce",
+          "https://sangit.vn/cua-hang/may-lanh-daikin-inverter-1-hp-ftkb25zvmv.html",
+          "commerce.product.lookup exact ID70527; VND8740000, instock. Not a future price guarantee."
+        ],
+        [
+          "sizing",
+          "Sizing also depends on room heat load",
+          "partial",
+          "manufacturer",
+          "https://www.daikin.com.vn/shop/san-pham/loai-2-dan-roi/dieu-hoa-inverter-ftkb25zvmv-1hp",
+          "Manufacturer lists room 12 m2; does not establish all heat-load factors in article."
+        ],
+        [
+          "humidity_image_alt",
+          "Humidity-control feature",
+          "supported",
+          "manufacturer",
+          "https://www.daikin.com.vn/shop/san-pham/loai-2-dan-roi/dieu-hoa-inverter-ftkb25zvmv-1hp",
+          "Humi Comfort target 65 percent; not actual humidity guarantee or health outcome."
+        ],
+        [
+          "care",
+          "Filter maintenance and unobstructed air path",
+          "partial",
+          "manufacturer",
+          "https://www.daikin.com/products/ac/services/troubleshooting",
+          "General troubleshooting, not exact manual revision."
+        ],
+        [
+          "service_coverage",
+          "Buon Ho, Cu Bao, Tan An, Buon Ma Thuot",
+          "first_party_only",
+          "site_service",
+          "https://sangit.vn/dich-vu-dien-lanh.html",
+          "Service page mentions all four areas; no independent service fulfillment evidence."
+        ],
+        [
+          "installation_terms",
+          "Actual installation and materials quote",
+          "pending",
+          "none",
+          null,
+          "No separately verified commercial terms."
+        ]
+      ]
+    },
+    {
+      "id": 71211,
+      "content_sha": "ccce03ed5fc0b8c448c95ba20f92cdb73a51b13f09dd67b0b9bac6d7f7a5ddb3",
+      "claims": [
+        [
+          "restart_delay",
+          "About three minutes after restart or mode change for applicable equipment",
+          "supported_general",
+          "manufacturer",
+          "https://www.daikin.com/products/ac/services/troubleshooting",
+          "Troubleshooting restart after stop or mode change; not universal model-specific timing."
+        ],
+        [
+          "remote_checks",
+          "Remote batteries and settings",
+          "partial",
+          "manufacturer",
+          "https://www.daikin.com/products/ac/services/troubleshooting",
+          "General troubleshooting; exact timer and model manual pending."
+        ],
+        [
+          "electrical_safety",
+          "Stop on electrical hazard or abnormal operation",
+          "partial",
+          "manufacturer",
+          "https://www.daikin.com/products/ac/services/troubleshooting",
+          "General stop/contact guidance; entire safety procedure not independently reviewed."
+        ],
+        [
+          "manual",
+          "Model-specific manual",
+          "pending",
+          "manufacturer_portal",
+          "https://digital-manual.daikin.com.vn/",
+          "Generic model search available; exact manual revision not retrieved; no device-specific query archived."
+        ],
+        [
+          "service_radius",
+          "Service within about 30 km",
+          "pending",
+          "site_service",
+          "https://sangit.vn/dich-vu-dien-lanh.html",
+          "Areas mentioned on service page, exact radius not found as literal 30 km."
+        ]
+      ]
+    },
+    {
+      "id": 71080,
+      "content_sha": "2343905c68be6d2c55f6c4c9ccf94581ba210844998eac0b313cf6148f6d248b",
+      "claims": [
+        [
+          "outdoor_water",
+          "Outdoor pipe condensation in cooling, defrost water in heating",
+          "supported_general",
+          "manufacturer",
+          "https://www.daikin.com/products/ac/services/troubleshooting",
+          "Different operating modes; not proof of cause of actual leak."
+        ],
+        [
+          "indoor_leak",
+          "Stop using equipment when indoor unit leaks",
+          "supported_general",
+          "manufacturer",
+          "https://www.daikin.com/products/ac/services/troubleshooting",
+          "Manufacturer advises stopping use to prevent damage."
+        ],
+        [
+          "drain_causes",
+          "Drain obstruction, bent hose, installation and dirty filter as possible causes",
+          "supported_general",
+          "manufacturer",
+          "https://www.daikin.com.vn/truyen-thong/kinh-nghiem-hay/nguyen-nhan-va-cach-khac-phuc-tinh-trang-dieu-hoa-bi-chay-nuoc-dan-lanh",
+          "Manufacturer lists causes; not diagnosis of any individual unit."
+        ],
+        [
+          "refrigeration",
+          "Refrigeration-system issue is a possible cause",
+          "supported_general",
+          "manufacturer",
+          "https://www.daikin.com.vn/truyen-thong/kinh-nghiem-hay/nguyen-nhan-va-cach-khac-phuc-tinh-trang-dieu-hoa-bi-chay-nuoc-dan-lanh",
+          "Not evidence of low charge in a particular machine."
+        ],
+        [
+          "electrical_safety",
+          "Wet-area electrical safety procedure",
+          "partial",
+          "manufacturer",
+          "https://www.daikin.com/products/ac/services/troubleshooting",
+          "Stop use guidance; all specific conditions not independently reviewed."
+        ],
+        [
+          "manual",
+          "Model-specific manual",
+          "pending",
+          "manufacturer_portal",
+          "https://digital-manual.daikin.com.vn/",
+          "Generic portal only; exact manual revision pending."
+        ],
+        [
+          "service_radius",
+          "Service within about 30 km",
+          "pending",
+          "site_service",
+          "https://sangit.vn/dich-vu-dien-lanh.html",
+          "Areas mentioned; exact radius not confirmed."
+        ]
+      ]
+    }
+  ],
+  "intent_observation": {
+    "published_total_reported": 2207,
+    "full_title_scan": false,
+    "drafts_observed": 11,
+    "pending": 0,
+    "future": 0,
+    "private": 0,
+    "draft_title_hits": 0,
+    "model_search_ids": [
+      71211,
+      71152,
+      71080
+    ],
+    "restart_search_total": 347,
+    "water_search_total": 256,
+    "search_limit": 50,
+    "semantic_duplicate_clearance": false
+  }
+}

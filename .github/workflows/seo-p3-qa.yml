@@ -37,3 +37,6 @@ jobs:
           echo '8cb8f1f801e405cd05ab25189aa906cd95899e43a9b664cfa2cbc0ec88d1b06e  class-topic-map-preview.php' | sha256sum -c -
           php test-evidence.php
           sha256sum evidence-preview.php test-evidence.php pilot-observed.json
+          echo 'bd0253d8069fc4464b97d88450db72bbccff40868e4b991c0949b55983feb428  keyword-provider-observed.php' | sha256sum -c -
+          php test-provider-claims.php
+          sha256sum claim-observed.json test-provider-claims.php
