@@ -1,0 +1,49 @@
+name: SangIT P2C public smoke
+on:
+  push:
+    branches: ['qa/seo-p2b']
+    paths: ['.github/workflows/seo-p2c-public-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  public-smoke:
+    if: github.ref == 'refs/heads/qa/seo-p2b'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - name: Public assets and unauthenticated endpoint denial only
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import urllib.request as u, urllib.error, urllib.parse, hashlib, pathlib, sys
+          class NoRedirect(u.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs): return None
+          client=u.build_opener(NoRedirect())
+          host='https://sangit.vn'
+          assets=[
+              ('assets/js/internal-link-admin.js','d00cde47590bcd3799cb17272646b9f2ab7f228ffbe68295b80106e724b9ec47','internal-link-admin.js'),
+              ('admin/css/internal-link-preview.css','1dd6da6aac5880ee0fee84a41201115cbe45393d57e2f105e154596eed5b7f62','internal-link-preview.css')]
+          def request(path,body=None):
+              req=u.Request(host+path,data=body,headers={'User-Agent':'SangIT-SEO-public-QA/1.0','Accept-Encoding':'identity','Cache-Control':'no-cache'})
+              try:
+                  with client.open(req,timeout=15) as r: return r.status,r.read(131073)
+              except urllib.error.HTTPError as e: return e.code,e.read(2048)
+          failed=0
+          for path,sha,name in assets:
+              status,body=request('/wp-content/plugins/wordpress-seo-autofix/'+path+'?ver=0.1.0')
+              match=status==200 and hashlib.sha256(body).hexdigest()==sha
+              print('ASSET',name,'HTTP',status,'SHA_MATCH',match,flush=True)
+              if match: (pathlib.Path(sys.argv[1])/name).write_bytes(body)
+              else: failed+=1
+          url='/wp-admin/admin-post.php'
+          tests=[('GET logged out',url+'?action=aiseos_internal_link_preview',None),
+              ('POST logged out',url,urllib.parse.urlencode({'action':'aiseos_internal_link_preview','_wpnonce':'invalid-qa'}).encode())]
+          for label,path,body in tests:
+              status,resp=request(path,body)
+              denied=status in (400,401,403)
+              print('PUBLIC_DENIAL',label,'HTTP',status,'DENIED',denied,flush=True)
+              if not denied: failed+=1
+          print('PUBLIC_SMOKE',4-failed,'/4',flush=True)
+          sys.exit(bool(failed))
+          PY
+          node --check "$RUNNER_TEMP/internal-link-admin.js"
