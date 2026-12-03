@@ -34,6 +34,11 @@ ck($v['decisions']['EXISTING']>=1,'observed link');ck($v['decisions']['EXISTING_
 ck($v['decisions']['REVIEW_CONTEXT']>=1,'unverified model review');
 ck($v['decisions']['SKIP']>=2,'cross topic negative controls');
 ck(strpos(json_encode($v),'https://')===false&&strpos(json_encode($v),'raw_html')===false,'response redacted');
+ck(count($v['titles'])===14,'14 server titles');
+ck($v['titles']['post:71561']===$posts[71561]->post_title,'title from validated inventory');
+foreach($v['rows'] as $row)ck(isset($v['titles'][$row['source']],$v['titles'][$row['target']])&&is_string($row['reason']),'bound titles and reason');
+$review=array_values(array_filter($v['rows'],function($x){return $x['source']==='post:71152'&&$x['target']==='product:70527';}));
+ck(count($review)===1&&$review[0]['reason']==='existing_model_not_verified','exact planner model reason');
 ck($r===run(),'stable rerun');
 $nonceResult=2;ck(run()['http']===200,'WP previous nonce tick accepted');$nonceResult=1;
 $old=clone $posts[71561];$posts[71561]->post_status='draft';ck(run()['http']===409,'draft rejected');$posts[71561]=clone $old;

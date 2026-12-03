@@ -93,6 +93,13 @@ final class AISEOS_SEO_Internal_Link_Admin {
             $prepared=AISEOS_SEO_Internal_Link_Collector::collect($snapshot,$now,$sources,array_values($items),[]);
             $view=AISEOS_SEO_Internal_Link_Presentation::preview($snapshot,$now,$prepared,$pairs,[]);
             if(($view['status']??null)!=='preview')return self::reject(409,'pilot_evidence_unavailable');
+            // Additive display metadata, using the same validated server inventory.
+            $view['titles']=[];
+            foreach($items as $item){
+                $title=$item['title']??null;
+                if(!is_string($title)||$title===''||strlen($title)>512||!preg_match('//u',$title))return self::reject(409,'pilot_title_unavailable');
+                $view['titles'][$item['type'].':'.$item['id']]=$title;
+            }
             $view['scope']='fixed_pilot_current_stored_only';$view['live_audit_verified']=false;
             $view['alias_verified']=false;$view['source_count']=count($sources);$view['target_count']=count($items);
             $view['native_dom_available']=class_exists('DOMDocument');

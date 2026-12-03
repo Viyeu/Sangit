@@ -237,8 +237,8 @@ class AISEOS_SEO_Admin {
 
         if ($plugin_page === 'aiseos-seo-engine' && current_user_can('manage_options')) {
             wp_enqueue_script('aiseos-topic-map-preview', AISEOS_SEO_URL . 'assets/js/topic-map-admin.js', [], '0.1.1', true);
-            wp_enqueue_style('aiseos-internal-link-preview', AISEOS_SEO_URL . 'admin/css/internal-link-preview.css', [], '0.1.0');
-            wp_enqueue_script('aiseos-internal-link-preview', AISEOS_SEO_URL . 'assets/js/internal-link-admin.js', [], '0.1.0', true);
+            wp_enqueue_style('aiseos-internal-link-preview', AISEOS_SEO_URL . 'admin/css/internal-link-preview.css', [], '0.1.1');
+            wp_enqueue_script('aiseos-internal-link-preview', AISEOS_SEO_URL . 'assets/js/internal-link-admin.js', [], '0.1.1', true);
         }
 
         wp_localize_script('aiseos-seo-admin', 'aiseosSeo', [

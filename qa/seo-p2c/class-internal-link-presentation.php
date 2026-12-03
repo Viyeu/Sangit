@@ -3,6 +3,13 @@ defined('ABSPATH') || exit;
 /** P2C positive-only presentation boundary. Trusted server input, no hooks or I/O. */
 final class AISEOS_SEO_Internal_Link_Presentation {
     private const LABELS=['EXISTING'=>'Đã quan sát link','EXISTING_ALIAS'=>'Đã quan sát alias','REVIEW_CONTEXT'=>'Cần rà soát','BLOCKED_EVIDENCE'=>'Thiếu bằng chứng','SKIP'=>'Không phù hợp'];
+    private const REASONS=[
+        'EXISTING'=>['observed_body_href'],
+        'EXISTING_ALIAS'=>['observed_body_href'],
+        'REVIEW_CONTEXT'=>['cross_topic_existing','existing_model_not_verified','existing_policy_review','no_verified_paragraph','candidate_limit'],
+        'BLOCKED_EVIDENCE'=>['metadata_or_route','incomplete_body_observation'],
+        'SKIP'=>['self_link','topic_or_policy'],
+    ];
     private static function blocked($reason) {return ['status'=>'blocked','reason'=>$reason,'read_only'=>true,'candidate_count'=>0];}
     private static function identity($v) {return is_string($v)&&preg_match('/^(?:post|page|product|category):[1-9][0-9]{0,18}$/D',$v);}
     public static function preview(string $snapshot,int $now,array $p,array $pairs,array $aliases=[]): array {
@@ -26,7 +33,9 @@ final class AISEOS_SEO_Internal_Link_Presentation {
                 ||($r['stored_complete']??null)!==false||($r['rendered_complete']??null)!==false)return self::blocked('unexpected_planner_output');
             $scopes=['stored'=>0,'rendered'=>0,'navigation'=>0];$alias=false;
             foreach($r['edges']??[] as $e){$scope=$e['scope']??'';if(!isset($scopes[$scope]))return self::blocked('unexpected_scope');$scopes[$scope]++;$alias=$alias||($e['alias']??false)===true;}
-            $rows[]=['source'=>$r['source'],'target'=>$r['target'],'decision'=>$d,'observed_scopes'=>$scopes,'alias_observed'=>$alias];$counts[$d]++;
+            $reason=$r['reason']??null;
+            if(!in_array($reason,self::REASONS[$d],true))return self::blocked('unexpected_reason');
+            $rows[]=['source'=>$r['source'],'target'=>$r['target'],'decision'=>$d,'reason'=>$reason,'observed_scopes'=>$scopes,'alias_observed'=>$alias];$counts[$d]++;
         }
         return ['status'=>'preview','read_only'=>true,'candidate_count'=>0,'absence_verified'=>false,'rendered_graph_verified'=>false,
             'orphan_status_available'=>false,'sources'=>$plan['sources'],'pair_count'=>count($rows),'decisions'=>$counts,'rows'=>$rows];
