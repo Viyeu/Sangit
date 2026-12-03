@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/seo-p2c-qa.yml'
       - 'qa/seo-p2c/**'
+      - 'qa/seo-p2c-ui/**'
   workflow_dispatch:
 
 permissions:
@@ -127,3 +128,43 @@ jobs:
           php -l qa/seo-p2c/test-controller.php
           php qa/seo-p2c/test-controller.php "$ROOT"
           sha256sum qa/seo-p2c/class-internal-link-admin.php qa/seo-p2c/class-internal-link-presentation.php
+      - name: P2C UI registration and render mocks
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/ui-admin"
+          mkdir -p "$ROOT/views"
+          cp qa/seo-p2c-ui/admin.php "$ROOT/"
+          cp qa/seo-p2c-ui/engine.php qa/seo-p2c-ui/internal-link-preview.php "$ROOT/views/"
+          cp qa/seo-p2c/class-internal-link-admin.php "$ROOT/"
+          cp qa/seo-p2c-ui/class-topic-map-admin.php "$ROOT/"
+          php -l "$ROOT/admin.php"
+          php -l "$ROOT/views/engine.php"
+          php -l "$ROOT/views/internal-link-preview.php"
+          node --check qa/seo-p2c-ui/internal-link-admin.js
+          php qa/seo-p2c-ui/test-integration.php "$ROOT" "$RUNNER_TEMP/panel.html"
+          sha256sum qa/seo-p2c-ui/{admin.php,engine.php,internal-link-preview.php,internal-link-admin.js,internal-link-preview.css}
+  browser-ui:
+    if: github.ref == 'refs/heads/qa/seo-p2b'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: '8.3'
+          coverage: none
+      - name: Render exact candidate panel and browser test
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/ui-admin"
+          mkdir -p "$ROOT/views"
+          cp qa/seo-p2c-ui/admin.php "$ROOT/"
+          cp qa/seo-p2c-ui/engine.php qa/seo-p2c-ui/internal-link-preview.php "$ROOT/views/"
+          cp qa/seo-p2c/class-internal-link-admin.php "$ROOT/"
+          cp qa/seo-p2c-ui/class-topic-map-admin.php "$ROOT/"
+          php qa/seo-p2c-ui/test-integration.php "$ROOT" "$RUNNER_TEMP/panel.html"
+          python3 -m venv "$RUNNER_TEMP/ui-browser"
+          "$RUNNER_TEMP/ui-browser/bin/pip" install --disable-pip-version-check playwright==1.51.0
+          "$RUNNER_TEMP/ui-browser/bin/python" qa/seo-p2c-ui/test-browser.py "$RUNNER_TEMP/panel.html"
