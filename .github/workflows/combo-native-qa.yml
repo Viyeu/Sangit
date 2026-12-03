@@ -1,0 +1,44 @@
+name: SangIT Combo native QA (isolated)
+on:
+  push:
+    branches:
+      - qa/combo-native-p1dd-20261204
+    paths:
+      - 'qa/combo-native/payload/**'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact candidate payload
+        run: |
+          set -euo pipefail
+          cd qa/combo-native
+          cat payload/part-*.b64 | base64 -d > candidate.tar.xz
+          echo '828e79c4f687d50e12120651b0d293474e61e51c04caf760df75d57a7d42b25c  candidate.tar.xz' | sha256sum -c -
+          mkdir candidate
+          tar -xJf candidate.tar.xz -C candidate
+          cd candidate
+          sha256sum -c SHA256SUMS
+      - name: Install disposable runner dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends mariadb-server php8.3-cli php8.3-mysql
+          mkdir -p "$RUNNER_TEMP/combo-bin"
+          ln -s "$(command -v php8.3)" "$RUNNER_TEMP/combo-bin/php"
+          echo "$RUNNER_TEMP/combo-bin" >> "$GITHUB_PATH"
+      - name: Native QA (Unix socket only, fresh fixture)
+        working-directory: qa/combo-native/candidate
+        run: |
+          set -euo pipefail
+          php -v
+          php -r 'if (!extension_loaded("mysqli")) exit(77); echo mysqli_get_client_info(), PHP_EOL;'
+          mariadbd --version
+          bash -n run-native.sh
+          php -l tests/native-mysql.php
+          bash run-native.sh
