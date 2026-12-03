@@ -21,8 +21,8 @@ jobs:
           client=u.build_opener(NoRedirect())
           host='https://sangit.vn'
           assets=[
-              ('assets/js/internal-link-admin.js','d00cde47590bcd3799cb17272646b9f2ab7f228ffbe68295b80106e724b9ec47','internal-link-admin.js'),
-              ('admin/css/internal-link-preview.css','1dd6da6aac5880ee0fee84a41201115cbe45393d57e2f105e154596eed5b7f62','internal-link-preview.css')]
+              ('assets/js/internal-link-admin.js','eb622707c922ada5bf2a920070b892eee6181058ffe99d41ea5b18b93f1932ab','internal-link-admin.js'),
+              ('admin/css/internal-link-preview.css','630e9851288b5e27b79fd04d94d709eeceaf39f82f21e1b75357d564f8039421','internal-link-preview.css')]
           def request(path,body=None):
               req=u.Request(host+path,data=body,headers={'User-Agent':'SangIT-SEO-public-QA/1.0','Accept-Encoding':'identity','Cache-Control':'no-cache'})
               try:
@@ -30,7 +30,7 @@ jobs:
               except urllib.error.HTTPError as e: return e.code,e.read(2048)
           failed=0
           for path,sha,name in assets:
-              status,body=request('/wp-content/plugins/wordpress-seo-autofix/'+path+'?ver=0.1.0')
+              status,body=request('/wp-content/plugins/wordpress-seo-autofix/'+path+'?ver=0.1.1')
               match=status==200 and hashlib.sha256(body).hexdigest()==sha
               print('ASSET',name,'HTTP',status,'SHA_MATCH',match,flush=True)
               if match: (pathlib.Path(sys.argv[1])/name).write_bytes(body)
