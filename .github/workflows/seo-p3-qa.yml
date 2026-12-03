@@ -34,3 +34,6 @@ jobs:
           for f in *.php; do php -l "$f"; done
           php test.php
           sha256sum decision-preview.php test.php
+          echo '8cb8f1f801e405cd05ab25189aa906cd95899e43a9b664cfa2cbc0ec88d1b06e  class-topic-map-preview.php' | sha256sum -c -
+          php test-evidence.php
+          sha256sum evidence-preview.php test-evidence.php pilot-observed.json

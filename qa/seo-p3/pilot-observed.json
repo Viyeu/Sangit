@@ -1,0 +1,110 @@
+[
+  {
+    "id": 71561,
+    "title": "Máy lạnh không nhận remote: Kiểm tra gì trước khi gọi thợ?",
+    "url": "https://sangit.vn/may-lanh-khong-nhan-remote-kiem-tra.html",
+    "observed_content_sha": "4badae1dfc54fa16226ff1bca75cb6e039ef355cc307db9175f9ec8b4d00d785",
+    "quoted_external_hrefs": 3,
+    "h2_count": 6,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 71294,
+    "title": "Điều hòa có mùi hôi: Kiểm tra nguồn mùi trước khi gọi thợ",
+    "url": "https://sangit.vn/dieu-hoa-co-mui-hoi-kiem-tra.html",
+    "observed_content_sha": "98a229a50eb8f312bd4b9eeded7e48826d8ac3260e765b299dedaba2b825fba3",
+    "quoted_external_hrefs": 3,
+    "h2_count": 6,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 71249,
+    "title": "Chế độ Dry điều hòa: Chọn khi phòng ẩm hay đang nóng?",
+    "url": "https://sangit.vn/che-do-dry-dieu-hoa-khi-nao-dung.html",
+    "observed_content_sha": "181ec85e5595ce7910f9f7bc3c7707224f501e78acf6f140e125592d2f8b5f83",
+    "quoted_external_hrefs": 3,
+    "h2_count": 6,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 71211,
+    "title": "Điều hòa bật lại không chạy ngay: Khi nào nên chờ?",
+    "url": "https://sangit.vn/dieu-hoa-bat-lai-khong-chay-ngay.html",
+    "observed_content_sha": "ccce03ed5fc0b8c448c95ba20f92cdb73a51b13f09dd67b0b9bac6d7f7a5ddb3",
+    "quoted_external_hrefs": 2,
+    "h2_count": 6,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 71080,
+    "title": "Điều hòa nhỏ nước trong phòng: Khi nào cần tắt máy?",
+    "url": "https://sangit.vn/dieu-hoa-nho-nuoc-trong-phong.html",
+    "observed_content_sha": "2343905c68be6d2c55f6c4c9ccf94581ba210844998eac0b313cf6148f6d248b",
+    "quoted_external_hrefs": 3,
+    "h2_count": 6,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 70869,
+    "title": "Điều hòa chạy nhưng phòng lâu mát: 5 bước kiểm tra an toàn",
+    "url": "https://sangit.vn/dieu-hoa-chay-nhung-phong-lau-mat.html",
+    "observed_content_sha": "d2e69be3c378aa91551defae9623dcef814b671509b09c33edaa060fbfe1d4fa",
+    "quoted_external_hrefs": 3,
+    "h2_count": 9,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 70426,
+    "title": "So sánh điều hòa Daikin, Panasonic và LG: Nên chọn hãng nào?",
+    "url": "https://sangit.vn/so-sanh-dieu-hoa-daikin-panasonic-lg.html",
+    "observed_content_sha": "4c28779bb99322744f92316b71642541869e674f5230cb1cd7ff490e1435fa90",
+    "quoted_external_hrefs": 8,
+    "h2_count": 10,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 70383,
+    "title": "Bảng mã lỗi điều hòa các hãng: Tra cứu an toàn theo model",
+    "url": "https://sangit.vn/ma-loi-dieu-hoa-cac-hang.html",
+    "observed_content_sha": "2dfc56e3a091fdfafc479f2e455f2d108edfabfae82d2e6a8803e7dd17858566",
+    "quoted_external_hrefs": 12,
+    "h2_count": 6,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 70380,
+    "title": "Hướng dẫn sử dụng điều hòa Panasonic đúng cách, tiết kiệm điện",
+    "url": "https://sangit.vn/huong-dan-su-dung-dieu-hoa-panasonic.html",
+    "observed_content_sha": "2a8ae50981079b535b338330d2ff0c535d9483a363321583dd421f0e1b576335",
+    "quoted_external_hrefs": 3,
+    "h2_count": 7,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 71152,
+    "title": "Máy lạnh Daikin FTKB25ZVMV 1 HP: chọn đúng công suất, dùng bền hơn",
+    "url": "https://sangit.vn/daikin-ftkb25zvmv-1hp-chon-cong-suat-bao-duong.html",
+    "observed_content_sha": "be94d5daf1eb80038cb6f7861801fded752dafe5698e6f87283da556aa5adb80",
+    "quoted_external_hrefs": 0,
+    "h2_count": 3,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 71801,
+    "title": "Máy sấy tự tăng thời gian: Có phải đang hỏng?",
+    "url": "https://sangit.vn/may-say-tu-tang-thoi-gian.html",
+    "observed_content_sha": "fd50abbfddd190a587eef7279e5af0b2a75552e52541765a22b9bcfd621ee7bb",
+    "quoted_external_hrefs": 4,
+    "h2_count": 6,
+    "scope": "stored_quoted_href_observation_only"
+  },
+  {
+    "id": 71604,
+    "title": "TDS thấp có chắc nước sạch? Hiểu đúng trước khi thay lõi",
+    "url": "https://sangit.vn/tds-thap-co-chac-nuoc-sach.html",
+    "observed_content_sha": "c0a6517c2c267aec642b1d8388116cb957dba99afcaf8fcfffcabe8e34721bb6",
+    "quoted_external_hrefs": 4,
+    "h2_count": 6,
+    "scope": "stored_quoted_href_observation_only"
+  }
+]
