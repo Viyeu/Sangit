@@ -23,7 +23,7 @@ with sync_playwright() as p:
         calls=[]; mode=['valid']; pending=[]
         def route(r):
             if r.request.url=='https://qa.invalid/wp-admin/admin.php':
-                return r.fulfill(content_type='text/html',body='<!doctype html><meta name="viewport" content="width=device-width"><style>body{font:14px sans-serif;margin:12px}button{font:inherit}'+css+'</style>'+html+'<script>'+js+'</script>')
+                return r.fulfill(content_type='text/html; charset=utf-8',body='<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>body{font:14px sans-serif;margin:12px}button{font:inherit}'+css+'</style>'+html+'<script>'+js+'</script>')
             if r.request.url!='https://qa.invalid/wp-admin/admin-post.php':return r.abort()
             calls.append((r.request.method,r.request.post_data))
             if mode[0]=='hold':pending.append(r);return
@@ -43,7 +43,7 @@ with sync_playwright() as p:
         check(len(calls)==1 and calls[0]==('POST','action=aiseos_internal_link_preview&_wpnonce=qa-nonce'),f'{width} strict POST')
         check(page.evaluate('document.documentElement.scrollWidth<=innerWidth'),f'{width} no page overflow')
         check(page.locator('.ailp-stat').count()==5,f'{width} summary')
-        check('Đã đối chiếu' in status.inner_text(),f'{width} success')
+        check('Đã đối chiếu' in status.inner_text(),f'{width} success '+repr(status.inner_text()))
         for bad in ['fake','xss','duplicate','scope','counts','403']:
             mode[0]=bad;start.click();page.wait_for_function("!document.querySelector('[data-ailp-start]').disabled")
             check(page.locator('.ailp-rows').count()==0 and 'Không đủ bằng chứng' in status.inner_text(),f'{width} reject {bad}')
