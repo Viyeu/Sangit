@@ -54,7 +54,15 @@ def observation(browser, ident, path):
             and allowed<150)
         if ok:
             allowed+=1
-            route.continue_()
+            # Do not let browser redirects evade the exact URL/GET policy.
+            try:
+                response=route.fetch(max_redirects=0,timeout=12000)
+                if 300<=response.status<400:
+                    route.abort()
+                else:
+                    route.fulfill(response=response)
+            except Exception:
+                route.abort()
         else:
             blocked+=1
             route.abort()
@@ -69,9 +77,12 @@ def observation(browser, ident, path):
         result=page.evaluate("""({ident, known, exclude}) => {
           const main=document.querySelectorAll('main#content');
           const article=document.querySelectorAll('main#content article#post-'+ident);
-          const root=article.length===1?article[0]:main.length===1?main[0]:null;
+          // Live theme article.css: explicit Builder post-content node, separate from related/sidebar.
+          const builder=document.querySelectorAll('body.single-post.postid-'+ident+' .sqd-node-el-9d3c3ab-content');
+          const editorial=builder.length===1||article.length===1;
+          const root=builder.length===1?builder[0]:article.length===1?article[0]:main.length===1?main[0]:null;
           const canon=[...document.querySelectorAll('link[rel="canonical"]')].map(x=>x.href);
-          if(!root || root.querySelectorAll('a[href]').length>2000) return {scope:'unverified',canonical:canon.length===1?canon[0]:null,observed:[]};
+          if(!root || root.querySelectorAll('a[href]').length>2000) return {scope:'unverified',canonical:canon.length===1?canon[0]:null,observed:[],scope_counts:{builder:builder.length,article:article.length,main:main.length,post_class:document.body.classList.contains('postid-'+ident)}};
           const seen=new Map();
           let inspected=0, eligible=0;
           for(const a of root.querySelectorAll('a[href]')){
@@ -82,11 +93,11 @@ def observation(browser, ident, path):
             let u; try{u=new URL(a.href)}catch{continue}
             if(u.origin!=='https://sangit.vn'||u.username||u.password||u.search||!known.includes(u.pathname))continue;
             eligible++;
-            const scope=article.length===1&&a.closest('p')?'article_paragraph':'main_observed';
+            const scope=editorial&&a.closest('p')?'article_paragraph':editorial?'editorial_observed':'main_observed';
             const k=u.pathname+'|'+scope;
             if(!seen.has(k))seen.set(k,{path:u.pathname,scope});
           }
-          return {scope:article.length===1?'article_id':'main_only',canonical:canon.length===1?canon[0]:null,
+          return {scope:builder.length===1?'builder_content':article.length===1?'article_id':'main_only',canonical:canon.length===1?canon[0]:null,
                   inspected,eligible,observed:[...seen.values()].sort((a,b)=>a.path.localeCompare(b.path)||a.scope.localeCompare(b.scope))};
         }""",{"ident":ident,"known":KNOWN,"exclude":EXCLUDE})
         canonical_ok=result.pop("canonical",None)==url
@@ -109,7 +120,7 @@ def run():
             print("PILOT_RENDER "+json.dumps(row,ensure_ascii=True,separators=(",",":")),flush=True)
         browser.close()
     observed=sum(r["status"]=="OBSERVED" for r in rows)
-    print("RENDER_SUMMARY "+json.dumps({"attempted":len(rows),"observed":observed,"article_scoped":sum(r.get("scope")=="article_id" and r["status"]=="OBSERVED" for r in rows),"positive_edges":sum(len(r.get("observed",[])) for r in rows if r["status"]=="OBSERVED"),"absence_verified":False,"content_sha_bound":False}),flush=True)
+    print("RENDER_SUMMARY "+json.dumps({"attempted":len(rows),"observed":observed,"article_scoped":sum(r.get("scope") in ("article_id","builder_content") and r["status"]=="OBSERVED" for r in rows),"positive_edges":sum(len(r.get("observed",[])) for r in rows if r["status"]=="OBSERVED"),"absence_verified":False,"content_sha_bound":False}),flush=True)
     return 0 if observed==len(PAGES) else 1
 if __name__=="__main__":
     sys.exit(run())
