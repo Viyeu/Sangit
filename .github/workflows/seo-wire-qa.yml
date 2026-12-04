@@ -22,7 +22,7 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
         with:
           php-version: ${{ matrix.php }}
-          extensions: curl
+          extensions: curl, sodium, sqlite3, posix
           coverage: none
       - name: Disposable localhost TLS fixture
         working-directory: qa/seo-p3
@@ -62,3 +62,10 @@ jobs:
           php -l test-p6f-wire-collector.php
           php test-p6f-wire-collector.php "$ROOT"
           sha256sum p6f-wire-collector.php p6f-wire-fixture.py test-p6f-wire-collector.php
+          LEDGER=$(mktemp -d /tmp/p6e-ledger-XXXXXXXX)
+          ANCHOR=$(mktemp -d /tmp/p6g-anchor-XXXXXXXX)
+          php -l p6g-checkpoint.php
+          php -l p6g-wire-admission.php
+          php -l test-p6g-end-to-end.php
+          php test-p6g-end-to-end.php "$ROOT" "$LEDGER" "$ANCHOR"
+          sha256sum p6g-checkpoint.php p6g-wire-admission.php test-p6g-end-to-end.php
