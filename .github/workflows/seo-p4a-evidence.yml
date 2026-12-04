@@ -119,6 +119,12 @@ jobs:
           php -l test-p7b-presentation.php
           php test-p7b-presentation.php "$RUNNER_TEMP/p7b-preview.html"
           sha256sum p7b-presentation.php test-p7b-presentation.php
+          php -l p8a-preview.php
+          php -l test-p8a-preview.php
+          php -l p8b-presentation.php
+          php -l test-p8b-presentation.php
+          php test-p8b-presentation.php
+          sha256sum p8a-preview.php test-p8a-preview.php p8b-presentation.php test-p8b-presentation.php
           php -l p5e-claim-review.php
           php -l test-p5e-claim-review.php
           P5E_DIR=$(mktemp -d /tmp/p5e-XXXXXXXX)
