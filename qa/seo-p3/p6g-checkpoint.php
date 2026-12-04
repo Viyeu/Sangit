@@ -36,12 +36,21 @@ final class AISEOS_SEO_P6G_Checkpoint {
         try{
             if(!flock($lock,LOCK_EX|LOCK_NB))return self::blocked('busy');
             if(!self::regular($anchor,64)||!self::regular($db,1048576))return self::blocked('checkpoint_missing');
+            foreach(['-journal','-wal','-shm'] as $suffix){
+                clearstatcache(true,$db.$suffix);
+                if(file_exists($db.$suffix)||is_link($db.$suffix))return self::blocked('pending_store_recovery');
+            }
             $expected=file_get_contents($anchor);$observed=hash_file('sha256',$db);
             if(!is_string($expected)||!preg_match('/^[a-f0-9]{64}$/D',$expected)||
                 !is_string($observed)||!hash_equals($expected,$observed))return self::blocked('checkpoint_mismatch');
             return $work($anchor,$db,$expected);
         }catch(Throwable $e){return self::blocked('checkpoint_failed');}
         finally{flock($lock,LOCK_UN);fclose($lock);}
+    }
+    public static function readiness(): array {
+        return self::guarded(static function(){
+            return ['status'=>'qa_ready','synthetic'=>true,'live_eligible'=>false,'execution_allowed'=>false,'decision'=>'NO_OP'];
+        });
     }
     public static function admit(int $now,array $article,array $registry,string $manifest,string $sig,string $request,string $response): array {
         return self::guarded(static function($anchor,$db,$expected)use($now,$article,$registry,$manifest,$sig,$request,$response){
