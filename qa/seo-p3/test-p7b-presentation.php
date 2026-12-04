@@ -1,0 +1,21 @@
+<?php
+require __DIR__.'/test-p7a-decision.php';
+require __DIR__.'/p7b-presentation.php';
+$base=$n;
+$html=AISEOS_SEO_P7B_Presentation::render($now,$i,$items);
+ck(strpos($html,'4 bài cần rà soát')!==false,'bounded count');
+ck(strpos($html,'Bài #71080')<strpos($html,'Bài #71211')&&strpos($html,'Bài #71211')<strpos($html,'Bài #71152'),'review order');
+ck(strpos($html,'Rà soát thông tin an toàn')!==false&&strpos($html,'Kiểm tra lại thông tin có thể thay đổi')!==false&&strpos($html,'Đối chiếu ý định tìm kiếm')!==false,'Vietnamese task labels');
+ck(strpos($html,'chưa xác minh nguồn')!==false&&strpos($html,'Chưa có dữ liệu')!==false,'missing versus untrusted');
+ck(strpos($html,'Chưa được sửa nội dung')!==false&&strpos($html,'không phải tiềm năng tăng thứ hạng')!==false,'no execution or uplift');
+ck(strpos($html,'QA-PRIVATE-QUERY')===false&&strpos($html,$a[71152]['content_sha'])===false,'no raw evidence');
+$doc=new DOMDocument();@$doc->loadHTML('<?xml encoding="UTF-8">'.$html);
+$xp=new DOMXPath($doc);
+ck($xp->query('//section[@class="aiseos-p7-review"]//article')->length===4,'four review cards');
+ck($xp->query('//form|//input|//button|//a|//script|//iframe')->length===0,'no actions or scripts');
+ck($xp->query('//*[@role="status"]')->length===1,'one status');
+ck(AISEOS_SEO_P7B_Presentation::render($now,$i,array_reverse($items))===$html,'deterministic HTML');
+$blocked=AISEOS_SEO_P7B_Presentation::render($now,$i,[$items[0],$items[0]]);
+ck(strpos($blocked,'QA BLOCKED')!==false&&strpos($blocked,'<article>')===false,'blocked renders no partial worklist');
+if(isset($argv[1]))file_put_contents($argv[1],'<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QA</title></head><body>'.$html.'</body></html>');
+echo 'P7B PRESENTATION QA '.($n-$base).'/'.($n-$base)."\n";
