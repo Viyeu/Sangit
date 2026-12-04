@@ -1,0 +1,82 @@
+name: SEO P3C native and viewport QA
+on:
+  push:
+    branches: ['qa/seo-p3c']
+    paths: ['qa/seo-p3/**', '.github/workflows/seo-p3c-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.ref == 'refs/heads/qa/seo-p3c'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.3', '8.4']
+    services:
+      mariadb:
+        image: mariadb:10.11@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-root-only
+          MARIADB_DATABASE: p3qa
+          MARIADB_USER: p3qa
+          MARIADB_PASSWORD: p3qa-test-only
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, mbstring, mysqli
+          coverage: none
+      - name: Install disposable WordPress fixture
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 2 https://wordpress.org/wordpress-6.8.3.tar.gz -o "$RUNNER_TEMP/wp.tar.gz"
+          tar -xzf "$RUNNER_TEMP/wp.tar.gz" -C "$RUNNER_TEMP"
+          cat > "$RUNNER_TEMP/wordpress/wp-config.php" <<'PHP'
+          <?php
+          define('DB_NAME','p3qa');
+          define('DB_USER','p3qa');
+          define('DB_PASSWORD','p3qa-test-only');
+          define('DB_HOST','127.0.0.1:3306');
+          define('DB_CHARSET','utf8mb4');
+          define('DB_COLLATE','');
+          define('WP_HOME','https://sangit.vn');
+          define('WP_SITEURL','https://sangit.vn');
+          define('DISABLE_WP_CRON',true);
+          define('WP_HTTP_BLOCK_EXTERNAL',true);
+          define('WP_DEBUG',false);
+          define('P3_SYNTHETIC_QA',true);
+          $table_prefix='wp_';
+          if(!defined('ABSPATH'))define('ABSPATH',__DIR__.'/');
+          require_once ABSPATH.'wp-settings.php';
+          PHP
+          php qa/seo-p3/native-install.php "$RUNNER_TEMP/wordpress"
+      - name: Exact source pins and native controller QA
+        working-directory: qa/seo-p3
+        run: |
+          set -euo pipefail
+          sha256sum -c <<'EOF'
+          0ec37e76d2074a9b8e4ebd5df662e0d9471aa69dee13258da18d5db9e9a8fd9f  decision-preview.php
+          4e89409120008cd15774a004cbc497c56bdba8fd6bf1520a02b571624cdbfdab  evidence-preview.php
+          bc4b2b8667b3d185b9544e8447b46178e0fc5cd5d0e71e75d2cd1f94ec74dc2c  inventory-evidence.php
+          2f6491c3005be1406b6701b263c1a5f064ed70ff8ec9df2754b3ed24ebd957ac  pilot-entry.php
+          f1d4c8ed9cac11a4e5ac1b2c2847223afc555b9924f42f0058019a088e926735  content-preview-controller.php
+          85684c81896cb0dfea3bf5d739a93e2527f56da1193a8fcb3571e0dabc9b332b  test-native.php
+          EOF
+          php -l test-p3c-native.php
+          php test-p3c-native.php "$RUNNER_TEMP/wordpress" "$RUNNER_TEMP/p3c-preview.html"
+          sha256sum test-p3c-native.php test-p3c-viewport.mjs
+      - name: Chromium viewport QA on actual native-rendered markup
+        if: matrix.php == '8.3'
+        working-directory: qa/seo-p3
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.56.1
+          npx --no-install playwright install --with-deps chromium
+          node test-p3c-viewport.mjs "$RUNNER_TEMP/p3c-preview.html"
