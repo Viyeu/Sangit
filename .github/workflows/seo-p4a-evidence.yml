@@ -39,6 +39,10 @@ jobs:
           php -l p4c-gsc-observation.php
           php -l test-p4c-gsc.php
           php test-p4c-gsc.php
+          php -l p5b-gsc-fixture.php
+          php -l test-p5b-gsc-fixture.php
+          php test-p5b-gsc-fixture.php
+          sha256sum p5b-gsc-fixture.php test-p5b-gsc-fixture.php
           php -l p4d-claim-observation.php
           php -l test-p4d-claims.php
           php test-p4d-claims.php
