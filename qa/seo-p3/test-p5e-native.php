@@ -1,0 +1,44 @@
+<?php
+// Native disposable fixture: never replace or forge the article body to match historical claims.
+require __DIR__.'/test-p4-integrated-native.php';
+$base=$n;
+if(!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')throw new RuntimeException('fixture guard');
+$dir=realpath($argv[2]??'');
+if($dir===false||strpos($dir,realpath(sys_get_temp_dir()).'/p5e-')!==0||count(scandir($dir))!==2)throw new RuntimeException('isolated empty fixture required');
+$pkg=$dir.'/pkg';$private=$dir.'/private';$web=realpath(ABSPATH);
+if(!mkdir($pkg,0700)||!mkdir($private,0700))throw new RuntimeException('fixture setup');
+foreach(['p5a-claim-source.php','p5c-private-claim-store.php','p5e-claim-review.php'] as $f)if(!copy(__DIR__.'/'.$f,$pkg.'/class-'.$f))throw new RuntimeException('copy failed');
+if(!copy(__DIR__.'/p5e-entry-candidate.php',$pkg.'/class-p4h-read-only-entry.php'))throw new RuntimeException('entry copy failed');
+require $pkg.'/class-p4h-read-only-entry.php';
+require __DIR__.'/p4i-admin-preview.php';
+define('AISEOS_P5_SYNTHETIC_QA',true);
+wp_set_current_user(1);
+$body=['action'=>AISEOS_SEO_P4I_Admin_Preview::ACTION,'_wpnonce'=>wp_create_nonce(AISEOS_SEO_P4I_Admin_Preview::ACTION)];
+$explicit=0;
+$track=static function($sql)use(&$explicit){
+ if(strpos($sql,"post_password <> '' AS protected")!==false||strpos($sql,'OCTET_LENGTH(post_title)<=512')!==false||strpos($sql,'ORDER BY ID ASC LIMIT 5001')!==false)$explicit++;
+ return $sql;
+};
+add_filter('query',$track,5);add_filter('query',$guard,PHP_INT_MAX);
+ck(strpos(AISEOS_SEO_P4I_Admin_Preview::card(),'Rà soát 1 bài mẫu')!==false&&$explicit===0&&!class_exists('AISEOS_SEO_P5_Claim_Review',false),'GET card no source load or scan');
+wp_set_current_user(0);
+ck(AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body)['http']===403&&$explicit===0,'anonymous denied');
+wp_set_current_user($subscriber);
+ck(AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body)['http']===403&&$explicit===0,'subscriber denied');
+wp_set_current_user(1);
+ck(AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body+['path'=>'qa'])['http']===400&&$explicit===0,'client path denied');
+ck(AISEOS_SEO_P4I_Admin_Preview::submit('POST',['action'=>$body['action'],'_wpnonce'=>'bad'])['http']===403&&$explicit===0,'invalid nonce denied');
+$r=AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body);
+ck($r['http']===200&&strpos($r['html'],'<dt>Claim đã ghi nhận</dt><dd>Chưa có</dd>')!==false&&$explicit===14,'unconfigured source native result');
+define('AISEOS_P5_QA_PRIVATE_ROOT',$private);define('AISEOS_P5_QA_WEBROOT',$web);
+$explicit=0;
+$r=AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body);
+ck($r['http']===200&&strpos($r['html'],'Chưa có dữ liệu · Dòng dương: Chưa có')!==false&&$explicit===14,'missing source native result');
+$file=$private.'/claim-observed.json';
+file_put_contents($file,file_get_contents(__DIR__.'/claim-observed.json'));chmod($file,0600);
+$explicit=0;
+$r=AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body);
+ck($r['http']===409&&strpos($r['html'],'data-action="NO_OP"')===false&&$explicit===14,'historical archive does not match synthetic body');
+ck($writes===0&&$net===0&&$mail===0,'zero candidate SQL writes HTTP mail');
+remove_filter('query',$track,5);remove_filter('query',$guard,PHP_INT_MAX);
+echo 'P5E NATIVE ADMIN QA '.($n-$base).'/'.($n-$base)."\n";
