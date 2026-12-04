@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 8
     services:
       mariadb:
-        image: mariadb:10.6.28
+        image: mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760
         env:
           MARIADB_ROOT_PASSWORD: synthetic-fixture-only
           MARIADB_ROOT_HOST: '%'
@@ -44,7 +44,8 @@ jobs:
           echo "3cf64e812fa6be85b19d7e1b9a92f7bc5be7b7b109a6209100fe6f513d04be7b  $qa/p5/lib/order-intent.php" | sha256sum -c -
           echo "06aedcb2ca62bb2c1c5e5ac35a40eb5fea2067a0fcfc66cf900c821bb76bb7d8  $qa/p5/lib/reservation.php" | sha256sum -c -
           # Extract only the exact prior reviewed transformation from the pinned commit.
-          git show d57a602f8bb60f808de17a71991e29116004ea64:qa/combo-p3b-016/run-p3b.sh > "$qa/prior.sh"
+          [[ $(git hash-object qa/combo-p3b-016/run-p3b.sh) == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]]
+          cp qa/combo-p3b-016/run-p3b.sh "$qa/prior.sh"
           python3 - "$qa" <<'PY'
           from pathlib import Path
           import sys, hashlib
