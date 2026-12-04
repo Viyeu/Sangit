@@ -56,6 +56,11 @@ jobs:
           tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
           (cd "$qa/native-core"; sha256sum -c SHA256SUMS)
           '''
+          core+='''native="$profile/native-http"
+          [[ $(git hash-object "$native/seed.php") == 121042ef2cf586d307f9d64a7c63701b8c26052f ]]
+          php8.3 "$native/seed.php" | tee "$qa/seed.txt"
+          grep -Fx 'HTTP FIXTURE SEED PASS' "$qa/seed.txt"
+          '''
           tail=s[s.index('# Exact P4/P5 0.2.0 APCu native fork test.'):]
           assert 'sudo systemctl start mysql.service' not in bootstrap
           assert 'sangit_combo_qa' in bootstrap
