@@ -1,0 +1,35 @@
+<?php
+require __DIR__.'/test-p4e-review.php';
+foreach(['p4f-review-presentation.php','p5a-claim-source.php','p5c-private-claim-store.php','p5e-claim-review.php'] as $f)require __DIR__.'/'.$f;
+$base=$n;
+function p5e($article,$title=null){global $now,$i;return AISEOS_SEO_P5_Claim_Review::review($now,$article,$i,$title);}
+ck(p5e($a[71152])['reason']==='qa_scope','cannot activate without QA guard');
+define('AISEOS_P5_SYNTHETIC_QA',true);
+$r=p5e($a[71152]);
+ck($r['status']==='review'&&$r['rows'][0]['claim_count']===null&&$r['rows'][0]['gsc_positive_rows']===null,'unconfigured storage preserves missing evidence');
+ck(p5e($a[71211])['reason']==='qa_scope','pilot only');
+ck(AISEOS_SEO_P5_Claim_Review::review($now,$a[71152],$i,null,['fixture'=>true])['reason']==='qa_scope','no GSC argument');
+$dir=realpath($argv[1]??'');
+if($dir===false||strpos($dir,realpath(sys_get_temp_dir()).'/p5e-')!==0||count(scandir($dir))!==2)throw new RuntimeException('isolated empty fixture required');
+$web=$dir.'/public';$private=$dir.'/private';
+if(!mkdir($web,0700)||!mkdir($private,0700))throw new RuntimeException('fixture setup');
+define('AISEOS_P5_QA_PRIVATE_ROOT',$private);
+define('AISEOS_P5_QA_WEBROOT',$web);
+$r=p5e($a[71152]);
+ck($r['status']==='review'&&$r['rows'][0]['claim_count']===null,'missing archive remains unknown');
+$file=$private.'/claim-observed.json';
+file_put_contents($file,file_get_contents(__DIR__.'/claim-observed.json'));chmod($file,0600);
+$r=p5e($a[71152]);
+ck($r['status']==='review'&&$r['count']===1&&$r['rows'][0]['article_id']===71152,'fixed pilot report');
+ck($r['rows'][0]['claim_count']===7&&$r['rows'][0]['priority_kind']==='dynamic_recheck','historical claim count and review priority');
+ck($r['rows'][0]['gsc_status']==='no_query_page_snapshot'&&$r['rows'][0]['gsc_positive_rows']===null,'no synthetic GSC injection');
+ck($r['facts_verified']===false&&$r['need_verified']===false&&$r['duplicate_intent_verified']===false&&$r['execution_allowed']===false&&$r['decision']==='NO_OP','no clearance');
+ck(in_array('selected_claims_only',$r['rows'][0]['reasons'],true)&&in_array('historical_inventory_duplicates',$r['rows'][0]['reasons'],true),'retained incomplete coverage');
+$html=AISEOS_SEO_P4_Review_Presentation::render($r);
+ck(substr_count($html,'data-action="NO_OP"')===1&&strpos($html,'<dt>Claim đã ghi nhận</dt><dd>7</dd>')!==false,'render historical claim count');
+ck(strpos($html,'Mới rà soát claim chọn lọc')!==false&&strpos($html,'Chưa có dữ liệu · Dòng dương: Chưa có')!==false,'render limited evidence and missing GSC');
+ck(strpos($html,'8740000')===false&&strpos($html,'https://www.daikin')===false&&strpos($html,'<form')===false&&strpos($html,'<button')===false,'no source details or write controls');
+$bad=$a[71152];$bad['content_sha']=str_repeat('0',64);
+ck(p5e($bad)['reason']==='claim_source_blocked','body drift rejected');
+ck(p5e($a[71152])['rows'][0]['claim_count']===7,'stable observation after drift denial');
+echo 'P5E CLAIM REVIEW QA '.($n-$base).'/'.($n-$base)."\n";
