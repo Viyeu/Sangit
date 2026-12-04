@@ -45,6 +45,10 @@ jobs:
           php -l p4e-review-queue.php
           php -l test-p4e-review.php
           php test-p4e-review.php
+          php -l p4f-review-presentation.php
+          php -l test-p4f-presentation.php
+          php test-p4f-presentation.php "$RUNNER_TEMP/p4f-preview.html"
+          sha256sum p4f-review-presentation.php test-p4f-presentation.php test-p4f-viewport.mjs
           sha256sum p4e-review-queue.php test-p4e-review.php
           sha256sum p4d-claim-observation.php test-p4d-claims.php
           sha256sum p4c-gsc-observation.php test-p4c-gsc.php
@@ -56,3 +60,11 @@ jobs:
           php test-evidence.php
           php test-provider-claims.php
           sha256sum content-preview-controller.php test-content-preview-controller.php
+
+      - name: Chromium P4F standalone viewport QA
+        if: matrix.php == '8.3'
+        working-directory: qa/seo-p3
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.56.1
+          npx --no-install playwright install --with-deps chromium
+          node test-p4f-viewport.mjs "$RUNNER_TEMP/p4f-preview.html"
