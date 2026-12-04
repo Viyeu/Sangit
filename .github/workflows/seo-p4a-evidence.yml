@@ -125,6 +125,13 @@ jobs:
           php -l test-p8b-presentation.php
           php test-p8b-presentation.php
           sha256sum p8a-preview.php test-p8a-preview.php p8b-presentation.php test-p8b-presentation.php
+          php -l p9a-rehearsal.php
+          php -l test-p9a-rehearsal.php
+          php test-p9a-rehearsal.php
+          php -l p10a-feedback.php
+          php -l test-p10a-feedback.php
+          php test-p10a-feedback.php
+          sha256sum p9a-rehearsal.php test-p9a-rehearsal.php p10a-feedback.php test-p10a-feedback.php
           php -l p5e-claim-review.php
           php -l test-p5e-claim-review.php
           P5E_DIR=$(mktemp -d /tmp/p5e-XXXXXXXX)
