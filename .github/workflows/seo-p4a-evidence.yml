@@ -42,6 +42,10 @@ jobs:
           php -l p4d-claim-observation.php
           php -l test-p4d-claims.php
           php test-p4d-claims.php
+          php -l p4e-review-queue.php
+          php -l test-p4e-review.php
+          php test-p4e-review.php
+          sha256sum p4e-review-queue.php test-p4e-review.php
           sha256sum p4d-claim-observation.php test-p4d-claims.php
           sha256sum p4c-gsc-observation.php test-p4c-gsc.php
           sha256sum p4a-evidence-review.php test-p4a-evidence.php
