@@ -92,6 +92,11 @@ jobs:
           php -l p4e-review-queue.php
           php -l test-p4e-review.php
           php test-p4e-review.php
+          php -l p5e-claim-review.php
+          php -l test-p5e-claim-review.php
+          P5E_DIR=$(mktemp -d /tmp/p5e-XXXXXXXX)
+          php test-p5e-claim-review.php "$P5E_DIR"
+          sha256sum p5e-claim-review.php test-p5e-claim-review.php
           php -l p4f-review-presentation.php
           php -l test-p4f-presentation.php
           php test-p4f-presentation.php "$RUNNER_TEMP/p4f-preview.html"
