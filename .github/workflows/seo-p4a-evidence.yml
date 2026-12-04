@@ -22,7 +22,7 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
         with:
           php-version: ${{ matrix.php }}
-          extensions: dom, mbstring, sodium
+          extensions: dom, mbstring, sodium, sqlite3, posix
           coverage: none
       - name: Pin exact source and test synthetic preview
         working-directory: qa/seo-p3
@@ -58,6 +58,12 @@ jobs:
           php -l test-p6d-producer.php
           php test-p6d-producer.php
           sha256sum p6d-producer.php test-p6d-producer.php
+          php -l p6e-store.php
+          php -l p6e-fixture.php
+          php -l test-p6e-store.php
+          P6E_ROOT=$(mktemp -d /tmp/p6e-ledger-XXXXXXXX)
+          php test-p6e-store.php "$P6E_ROOT"
+          sha256sum p6e-store.php p6e-fixture.php test-p6e-store.php
           sha256sum p5d-signed-fixture.php test-p5d-signed-fixture.php
           sha256sum p5b-gsc-fixture.php test-p5b-gsc-fixture.php
           php -l p4d-claim-observation.php
