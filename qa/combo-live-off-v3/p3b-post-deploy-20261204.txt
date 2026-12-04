@@ -1,0 +1,5 @@
+P3B OFF 0.1.8 post-deployment verification
+Receipt: task_b55f290cd89006bc3816e858
+Transaction: tx_20261204_090308_nmrekwyu
+Re-run unchanged, SHA-pinned V3 live_off.py (72a0e951db23523d14b02913e1d623f3b8af9b235aabb0d3b4c3c496dfdcf4ba).
+Two product detail pages and category Quick Order modal, 3 viewports; synthetic quote only. No production POST, no submit, no activation. Existing workflow unchanged.
