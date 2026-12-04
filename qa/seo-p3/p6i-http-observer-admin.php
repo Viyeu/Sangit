@@ -45,10 +45,12 @@ final class AISEOS_SEO_P6I_HTTP_Observer_Admin {
             $hook=$wp_filter[$name]??null;
             if($hook===null){$out[]=$entry;continue;}
             if(!$hook instanceof WP_Hook||!is_array($hook->callbacks)){$entry['unknown']=true;$out[]=$entry;continue;}
+            $visited=0;$groups=0;
             foreach($hook->callbacks as $priority=>$group){
-                if(!is_array($group)){$entry['unknown']=true;break;}
+                if(++$groups>20){$entry['truncated']=true;break;}
+                if(!is_array($group)||!is_int($priority)){$entry['unknown']=true;break;}
                 foreach($group as $item){
-                    if(count($entry['callbacks'])>=20){$entry['truncated']=true;break 2;}
+                    if(++$visited>20){$entry['truncated']=true;break 2;}
                     if(!is_array($item)||!array_key_exists('function',$item)){$entry['unknown']=true;continue;}
                     $entry['callbacks'][]=['priority'=>(int)$priority]+self::origin($item['function']);
                 }
