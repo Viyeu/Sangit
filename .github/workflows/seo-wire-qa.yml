@@ -1,0 +1,49 @@
+name: SEO local wire TLS QA
+on:
+  push:
+    branches: ['qa/seo-p4-evidence']
+    paths: ['.github/workflows/seo-wire-qa.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wire:
+    if: github.ref == 'refs/heads/qa/seo-p4-evidence'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl
+          coverage: none
+      - name: Disposable localhost TLS fixture
+        working-directory: qa/seo-p3
+        run: |
+          set -euo pipefail
+          umask 077
+          ROOT=$(mktemp -d /tmp/seo-wire-XXXXXXXX)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=QA-CA -keyout "$ROOT/ca.key" -out "$ROOT/ca.pem" >/dev/null 2>&1
+          openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout "$ROOT/server.key" -out "$ROOT/server.csr" >/dev/null 2>&1
+          printf '%s\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' > "$ROOT/ext"
+          openssl x509 -req -in "$ROOT/server.csr" -CA "$ROOT/ca.pem" -CAkey "$ROOT/ca.key" -CAcreateserial -days 1 -extfile "$ROOT/ext" -out "$ROOT/server.pem" >/dev/null 2>&1
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=QA-WRONG-CA -keyout "$ROOT/wrong-ca.key" -out "$ROOT/wrong-ca.pem" >/dev/null 2>&1
+          python3 wire-fixture.py "$ROOT" &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if [ -f "$ROOT/ready" ]; then break; fi
+            sleep 1
+          done
+          test -f "$ROOT/ready"
+          php -l wire-transport-qa.php
+          php -l test-wire-transport-qa.php
+          php test-wire-transport-qa.php "$ROOT"
+          sha256sum wire-transport-qa.php wire-fixture.py test-wire-transport-qa.php
