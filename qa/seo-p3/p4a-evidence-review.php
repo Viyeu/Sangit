@@ -6,7 +6,20 @@ defined('ABSPATH') || exit;
  * An observation is not proof of semantic equivalence, factual truth or demand.
  */
 final class AISEOS_SEO_P4_Evidence_Review {
-    private const IDS=[70380,70383,70426,70869,71080,71152,71211,71249,71294,71561,71604,71801];
+    private const ROUTES=[
+        71561=>'https://sangit.vn/may-lanh-khong-nhan-remote-kiem-tra.html',
+        71294=>'https://sangit.vn/dieu-hoa-co-mui-hoi-kiem-tra.html',
+        71249=>'https://sangit.vn/che-do-dry-dieu-hoa-khi-nao-dung.html',
+        71211=>'https://sangit.vn/dieu-hoa-bat-lai-khong-chay-ngay.html',
+        71080=>'https://sangit.vn/dieu-hoa-nho-nuoc-trong-phong.html',
+        70869=>'https://sangit.vn/dieu-hoa-chay-nhung-phong-lau-mat.html',
+        70426=>'https://sangit.vn/so-sanh-dieu-hoa-daikin-panasonic-lg.html',
+        70383=>'https://sangit.vn/ma-loi-dieu-hoa-cac-hang.html',
+        70380=>'https://sangit.vn/huong-dan-su-dung-dieu-hoa-panasonic.html',
+        71152=>'https://sangit.vn/daikin-ftkb25zvmv-1hp-chon-cong-suat-bao-duong.html',
+        71801=>'https://sangit.vn/may-say-tu-tang-thoi-gian.html',
+        71604=>'https://sangit.vn/tds-thap-co-chac-nuoc-sach.html',
+    ];
     private static function sha($v): bool {return is_string($v)&&preg_match('/^[a-f0-9]{64}$/D',$v)===1;}
     private static function blocked(string $reason): array {
         return ['status'=>'blocked','reason'=>$reason,'read_only'=>true,'execution_allowed'=>false,
@@ -17,8 +30,8 @@ final class AISEOS_SEO_P4_Evidence_Review {
         return checkdate((int)$m[2],(int)$m[3],(int)$m[1]);
     }
     public static function review(int $now,array $article,array $inventory,?array $claims=null,?array $gsc=null): array {
-        if($now<=0||!in_array($article['id']??null,self::IDS,true)||!self::sha($article['content_sha']??null)||
-            !is_string($article['url']??null)||!preg_match('~^https://sangit\.vn/[a-z0-9-]+\.html$~D',$article['url'])||
+        if($now<=0||!is_int($article['id']??null)||!isset(self::ROUTES[$article['id']])||!self::sha($article['content_sha']??null)||
+            ($article['url']??null)!==self::ROUTES[$article['id']]||
             !is_int($article['observed_at']??null)||$article['observed_at']<=0||$article['observed_at']>$now||
             $now-$article['observed_at']>900)return self::blocked('article_binding');
         if(!class_exists('AISEOS_SEO_Content_Inventory_Evidence',false)||
@@ -35,7 +48,7 @@ final class AISEOS_SEO_P4_Evidence_Review {
             $seen=[];$supported=0;
             foreach($claims['claims'] as $r){
                 if(!is_array($r)||!is_string($r[0]??null)||!preg_match('/^[a-z0-9_-]{1,80}$/D',$r[0])||isset($seen[$r[0]])||
-                    !in_array($r[2]??null,['supported','supported_at_observation','partial','unverified','unsupported','conflict','pending'],true))
+                    !in_array($r[2]??null,['supported','supported_at_observation','supported_general','first_party_only','partial','unverified','unsupported','conflict','pending'],true))
                     return self::blocked('claim_contract');
                 $seen[$r[0]]=true;
                 if(in_array($r[2],['supported','supported_at_observation'],true))$supported++;
@@ -61,7 +74,7 @@ final class AISEOS_SEO_P4_Evidence_Review {
         }
         return ['status'=>'review','read_only'=>true,'execution_allowed'=>false,'decision'=>'NO_OP',
             'inventory'=>['rows'=>$i['rows'],'unique_ids'=>$i['unique_ids'],'duplicate_occurrences'=>$i['duplicate_occurrences'],
-                'pilot_id_seen'=>$membership,'scope_complete'=>false],
+                'pilot_id_seen_in_supplied_inventory'=>$membership,'historical_or_supplied_observation_only'=>true,'scope_complete'=>false],
             'claims'=>$claim,'demand'=>$demand,'duplicate_intent_verified'=>false,'facts_verified'=>false,'need_verified'=>false];
     }
 }
