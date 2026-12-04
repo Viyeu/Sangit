@@ -47,5 +47,6 @@ $badDir=$dir.'/bad-fixture';mkdir($badDir,0700);
 file_put_contents($badDir.'/claim-observed.json',$bytes."\n");chmod($badDir.'/claim-observed.json',0600);
 ck(load_private($badDir,$web)['reason']==='archive_integrity','changed bytes rejected');
 ck(load_private($private,$web)['status']==='observed','original archive remains intact');
-file_put_contents($web.'/index.html','P5C QA public health');
+// Use a dedicated health resource, not an index fallback on missing paths.
+file_put_contents($web.'/health.txt','P5C QA public health');
 echo 'P5C PRIVATE CLAIM STORE QA '.($n-$base).'/'.($n-$base)."\n";
