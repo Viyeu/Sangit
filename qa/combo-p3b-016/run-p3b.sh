@@ -277,4 +277,65 @@ cp "$qa/native-core/quote.php" "$p5/lib/quote.php"
 cp "$qa/p4-apcu/lib/rate-limiter.php" "$p5/lib/rate-limiter.php"
 cp "$qa/p4-apcu/tests/native-apcu.php" "$p5/tests/native-apcu.php"
 echo "eab0cebf4d057476da015b019f922d3102033e7ddca68429cf5e0b520658c40c  $p5/native/run-native.sh" | sha256sum -c -
+# 0.2.2 compatibility repair. Verify the original artifact before deriving a reviewed candidate.
+(cd "$p5"; sha256sum -c native-SHA256SUMS)
+python3 - "$p5" <<'PY'
+from pathlib import Path
+from hashlib import sha256
+import sys
+root=Path(sys.argv[1])
+p=root/'lib/mysql-options.php'
+s=p.read_text()
+assert sha256(p.read_bytes()).hexdigest()=='34b23e844498ac1d4fad68bae7e310ebfb0eb94a3a3319c571f903483c483d97'
+a="""        $r=$this->one('SELECT @@in_transaction AS in_tx, @@autocommit AS autocommit');
+        if(!$r||(string)$r['in_tx']!=='0'||(string)$r['autocommit']!=='1')throw new \\RuntimeException('existing_tx');
+        if(!$this->db->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')||!$this->db->begin_transaction())throw new \\RuntimeException('begin');"""
+b="""        // MySQL does not expose MariaDB's @@in_transaction variable.
+        $r=$this->one('SELECT @@session.autocommit AS autocommit');
+        if(!$r||(string)$r['autocommit']!=='1')throw new \\RuntimeException('existing_tx');
+        // Next-transaction SET (not SESSION) rejects an already active transaction on both engines.
+        // Never issue BEGIN or rollback on failure: either could affect a caller-owned transaction.
+        try {
+            if(!$this->db->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'))throw new \\RuntimeException('transaction_gate',$this->db->errno);
+        } catch(\\Throwable $e) {
+            throw new \\RuntimeException((int)$e->getCode()===1568?'existing_tx':'transaction_gate',0,$e);
+        }
+        if(!$this->db->begin_transaction())throw new \\RuntimeException('begin');"""
+assert s.count(a)==1
+p.write_text(s.replace(a,b))
+assert sha256(p.read_bytes()).hexdigest()=='5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2'
+p=root/'native/woo-test.php'
+s=p.read_text()
+a='$ledger=new Reservation(new MySqlOptions($db,$table,false,true));'
+b="""// Reproduce the original prepare fault on MySQL; MariaDB is allowed to support it.
+$originalErrno=0;try{$old=$db->prepare('SELECT @@in_transaction AS in_tx, @@autocommit AS autocommit');if($old===false)$originalErrno=$db->errno;else $old->close();}catch(mysqli_sql_exception $e){$originalErrno=$e->getCode();}
+$isMaria=str_contains(strtolower($db->server_info),'mariadb');
+ck('original transaction guard diagnostic', $isMaria?$originalErrno===0:$originalErrno===1193);
+echo 'DB engine '.($isMaria?'MariaDB':'MySQL').' original_prepare_errno='.$originalErrno.PHP_EOL;
+$rows=new MySqlOptions($db,$table,false,true);
+// Guard against caller-owned transactions, including a real uncommitted write.
+$probe='sangit_combo_qa_tx_'.bin2hex(random_bytes(12));
+$peer=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,'/var/run/mysqld/mysqld.sock');
+$db->begin_transaction();
+try {
+ $i=$db->prepare("INSERT INTO qa_combo_options (option_name,option_value,autoload) VALUES (?,'fixture','no')");$i->bind_param('s',$probe);$i->execute();$i->close();
+ $called=false;$denied=false;try{$rows->atomic(function()use(&$called){$called=true;});}catch(RuntimeException $e){$denied=$e->getMessage()==='existing_tx';}
+ ck('existing transaction denied before callback',$denied&&!$called);
+ $q=$peer->prepare('SELECT COUNT(*) AS n FROM qa_combo_options WHERE option_name=?');$q->bind_param('s',$probe);$q->execute();ck('caller transaction not committed',(int)$q->get_result()->fetch_assoc()['n']===0);$q->close();
+ $q=$db->prepare('SELECT COUNT(*) AS n FROM qa_combo_options WHERE option_name=?');$q->bind_param('s',$probe);$q->execute();ck('caller transaction not rolled back',(int)$q->get_result()->fetch_assoc()['n']===1);$q->close();
+}finally{$db->rollback();$peer->close();}
+$db->autocommit(false);try{$denied=false;try{$rows->atomic(static fn()=>throw new LogicException('unexpected callback'));}catch(RuntimeException $e){$denied=$e->getMessage()==='existing_tx';}ck('autocommit disabled denied',$denied);}finally{$db->autocommit(true);}
+ck('transaction gate restored',$rows->atomic(static fn()=>true)===true);
+$ledger=new Reservation($rows);"""
+assert s.count(a)==1
+p.write_text(s.replace(a,b))
+assert sha256(p.read_bytes()).hexdigest()=='a003145808682a53c14bcce630f3b635be9a3efd93cc5fe427340ee30e214e48'
+p=root/'native-SHA256SUMS'
+s=p.read_text()
+for old,new in [('34b23e844498ac1d4fad68bae7e310ebfb0eb94a3a3319c571f903483c483d97','5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2'),('d1920f570ef2658620054f468b234368a6bb6e1f1ce3eb12947ab6bd93dfee6c','a003145808682a53c14bcce630f3b635be9a3efd93cc5fe427340ee30e214e48')]:
+    assert s.count(old)==1
+    s=s.replace(old,new)
+p.write_text(s)
+PY
+php8.3 -l "$p5/lib/mysql-options.php"
 bash "$p5/native/run-native.sh"
