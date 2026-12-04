@@ -168,7 +168,7 @@ tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
 php8.3 "$qa/native-core/native.php" | tee "$qa/native-core-results.txt"
 grep -Fx 'NATIVE WP+WC 14 PASS / 0 FAIL (synthetic catalog and eligibility)' "$qa/native-core-results.txt"
 # CLI suite intentionally leaves no persistent pilot inventory; seed a distinct HTTP fixture.
-[[ $(git hash-object "$native/seed.php") == ddd8e68d0f4746ec921701b06814d75998727892 ]]
+[[ $(git hash-object "$native/seed.php") == 121042ef2cf586d307f9d64a7c63701b8c26052f ]]
 php8.3 -l "$native/seed.php"
 php8.3 "$native/seed.php" | tee "$qa/http-seed.txt"
 grep -Fx 'HTTP FIXTURE SEED PASS' "$qa/http-seed.txt"
