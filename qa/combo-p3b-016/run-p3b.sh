@@ -339,3 +339,62 @@ p.write_text(s)
 PY
 php8.3 -l "$p5/lib/mysql-options.php"
 bash "$p5/native/run-native.sh"
+
+
+# P4/P5 concurrent native order and exact VietQR gateway QA. Disposable DB only.
+[[ $(git hash-object "$profile/p4p5/extra.php") == 1e3d4c0c0f718da56aeee6bd0cfb54e40739dea3 ]]
+[[ $(git hash-object "$profile/p4p5/gateway-1.0.3.php") == 470e348af4c010e304ab2b916f7c7235b7ab90de ]]
+echo "5e28e866375277a77e81fbdd0de9d42367959d4bbfd6c9aecac89eacaa3e3fd4  $profile/p4p5/gateway-1.0.3.php" | sha256sum -c -
+cp "$profile/p4p5/extra.php" "$p5/native/extra.php"
+php8.3 -l "$p5/native/extra.php"
+gateway="$QA_WP_ROOT/wp-content/plugins/sangit-vietqr-payment/sangit-vietqr-payment.php"
+mkdir "$(dirname "$gateway")"
+cp "$profile/p4p5/gateway-1.0.3.php" "$gateway"
+# Synthetic, deliberately non-real bank and account. No real QR fetch or payment.
+php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_sangit_vietqr_settings",["enabled"=>"yes","bank_id"=>"QATEST","account_no"=>"QAFIXTURE","account_name"=>"QA ONLY","note_prefix"=>"QA","template"=>"compact2"]);require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("sangit-vietqr-payment/sangit-vietqr-payment.php");if(is_wp_error($e))throw new RuntimeException("fixture activation");echo "PASS disposable gateway fixture activation\n";'
+php8.3 "$p5/native/extra.php" original | tee "$qa/gateway-original.txt"
+grep -Fx 'GATEWAY ORIGINAL DEFECT REPRODUCTION 3 PASS / NOT ACCEPTANCE' "$qa/gateway-original.txt"
+# Derive reviewed payment-instructions guard ONLY in disposable QA, preserve original source.
+python3 - "$gateway" <<'PY'
+from pathlib import Path
+from hashlib import sha256
+import sys
+p=Path(sys.argv[1])
+s=p.read_text()
+assert sha256(p.read_bytes()).hexdigest()=='5e28e866375277a77e81fbdd0de9d42367959d4bbfd6c9aecac89eacaa3e3fd4'
+pairs=[
+("if ( ! $order || $this->id !== $order->get_payment_method() ) {","if ( ! $order instanceof WC_Order || ! $this->can_render_payment( $order ) ) {"),
+("if ( $sent_to_admin || ! $order instanceof WC_Order || $this->id !== $order->get_payment_method() ) {","if ( $sent_to_admin || ! $order instanceof WC_Order || ! $this->can_render_payment( $order ) ) {"),
+("if ( '' === $this->bank_id || '' === $this->account_no || 'VND' !== $order->get_currency() ) {","if ( ! $this->can_render_payment( $order ) ) {"),
+]
+for a,b in pairs:
+    assert s.count(a)==1,a
+    s=s.replace(a,b)
+a="\t\t\tprivate function get_qr_url( WC_Order $order ) {"
+b="""\t\t\t/** Only unpaid, payable VND orders may expose bank instructions. */
+\t\t\tprivate function can_render_payment( WC_Order $order ) {
+\t\t\t\t$amount = $order->get_total();
+\t\t\t\treturn 'yes' === $this->enabled
+\t\t\t\t\t&& $order->get_id() > 0
+\t\t\t\t\t&& $this->id === $order->get_payment_method()
+\t\t\t\t\t&& $order->has_status( array( 'pending', 'on-hold' ) )
+\t\t\t\t\t&& ! $order->is_paid() && ! $order->get_date_paid()
+\t\t\t\t\t&& 'VND' === $order->get_currency()
+\t\t\t\t\t&& '' !== $this->bank_id && '' !== $this->account_no
+\t\t\t\t\t&& is_numeric( $amount ) && is_finite( (float) $amount ) && (float) $amount > 0
+\t\t\t\t\t&& (float) $order->get_total_refunded() === 0.0;
+\t\t\t}
+
+"""+a
+assert s.count(a)==1
+p.write_text(s.replace(a,b))
+print("GATEWAY GUARD CANDIDATE SHA256",sha256(p.read_bytes()).hexdigest())
+PY
+php8.3 -l "$gateway"
+for mode in legacy hpos; do
+  QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+  php8.3 "$p5/native/extra.php" "$mode" | tee "$qa/extra-$mode.txt"
+done
+grep -Fx 'NATIVE EXTRA legacy 24 PASS / 0 FAIL (concurrent real WC CRUD, synthetic gateway, no external QR or money)' "$qa/extra-legacy.txt"
+grep -Fx 'NATIVE EXTRA hpos 24 PASS / 0 FAIL (concurrent real WC CRUD, synthetic gateway, no external QR or money)' "$qa/extra-hpos.txt"
+echo 'P4/P5 NATIVE CONCURRENCY AND GATEWAY QA PASS / NO DEPLOY'
