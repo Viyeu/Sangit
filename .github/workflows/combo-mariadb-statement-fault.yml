@@ -406,6 +406,32 @@ jobs:
             grep -Fx "NATIVE R5 $mode 25 PASS / 0 FAIL (indexed lookup and after-save interruption; not DB disconnect)" "$qa/r5-$mode.txt"
           done
           echo 'R5 INDEXED LOOKUP AND CRUD INTERRUPTION SCOPED PASS / NO DEPLOY'
+          # R6 candidate: strict error delivery scoped to the single Woo write.
+          # WordPress query() cannot enter its errno-2006 retry branch when mysqli throws.
+          # Never change the global default; restore caller state even on failure.
+          python3 - "$qa/r5/qa/woo-port.php" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]);s=p.read_text()
+          a='    public function create(array $s,string $op):int {'
+          b=r"""    public function create(array $s,string $op):int {
+                  Scope::check();
+                  $driver=new \mysqli_driver();
+                  $previous=$driver->report_mode;
+                  try {
+                      \mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+                      if($driver->report_mode!==(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT))throw new \RuntimeException('strict_write_unavailable');
+                      return $this->createStrict($s,$op);
+                  } finally {
+                      \mysqli_report($previous);
+                  }
+              }
+              private function createStrict(array $s,string $op):int {"""
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          PY
+          php8.3 -l "$qa/r5/qa/woo-port.php"
+          sha256sum "$qa/r5/qa/woo-port.php"
           # R6: native order-header INSERT acknowledgement loss, disposable DB per job.
           [[ "$FAULT_MODE" == legacy || "$FAULT_MODE" == hpos ]] || exit 77
           [[ "$FAULT_REPORT" == off || "$FAULT_REPORT" == strict ]] || exit 77
@@ -491,9 +517,11 @@ jobs:
           $report=getenv('FAULT_REPORT');
           if(!in_array($report,['off','strict'],true))exit(77);
           mysqli_report($report==='strict'?(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT):MYSQLI_REPORT_OFF);
+          $originalReport=(new mysqli_driver())->report_mode;
           touch($control.'/arm');
           try{$result=$coordinator->submit($raw,$stored,$snap,$now);$replay=$coordinator->submit($raw,$stored,$snap,$now);}
           finally{unlink($control.'/arm');}
+          $restored=(new mysqli_driver())->report_mode===$originalReport;
           mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
           $reader=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,'/var/run/mysqld/sangit-native-backend.sock');
           if($reader->query('SELECT DATABASE()')->fetch_row()[0]!==DB_NAME||!str_starts_with($reader->server_info,'10.6.28-MariaDB'))exit(77);
@@ -506,6 +534,7 @@ jobs:
           $GLOBALS['wpdb']=new wpdb(DB_USER,DB_PASSWORD,DB_NAME,DB_HOST);$GLOBALS['wpdb']->set_prefix('qa_combo_');
           ck('server acknowledged actual order INSERT and reply withheld',is_file($control.'/ack-withheld')&&!is_file($control.'/fault-error'));
           ck('no automatic SQL replay',$hits===1);
+          ck('caller mysqli mode restored',$restored);
           ck('one durable order header at most',$count===1);
           ck('interrupted operation no payment authorization',$result['state']==='RECONCILE_ONLY'&&$result['payment_authorized']===false);
           ck('durable uncertainty',$state==='UNCERTAIN');
@@ -516,5 +545,5 @@ jobs:
           php8.3 -l "$qa/r5/qa/test-statement-fault.php"
           python3 -m py_compile "$qa/insert-proxy.py"
           php8.3 "$qa/r5/qa/test-statement-fault.php" "$FAULT_MODE" | tee "$qa/statement-results.txt"
-          grep -Fx "NATIVE STATEMENT FAULT $FAULT_MODE $FAULT_REPORT 7 PASS / 0 FAIL (first header INSERT ack loss; disposable database destroyed)" "$qa/statement-results.txt"
+          grep -Fx "NATIVE STATEMENT FAULT $FAULT_MODE $FAULT_REPORT 8 PASS / 0 FAIL (first header INSERT ack loss; disposable database destroyed)" "$qa/statement-results.txt"
           echo 'STATEMENT FAULT SCOPED PASS / NO DEPLOY'
