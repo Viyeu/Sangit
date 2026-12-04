@@ -1,0 +1,66 @@
+name: SangIT native WooCommerce MariaDB isolated QA
+on:
+  push:
+    branches: ['qa/combo-wp-preview-native-20261204']
+    paths: ['.github/workflows/combo-native-woo-mariadb.yml']
+permissions:
+  contents: read
+jobs:
+  native-woo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      mariadb:
+        image: mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-fixture-only
+          MARIADB_DATABASE: sangit_combo_qa
+          MARIADB_USER: sangit_combo_qa
+          MARIADB_PASSWORD: disposable-combo-qa-only
+        ports:
+          - 33306:3306
+        options: --health-cmd="mariadb-admin ping --silent" --health-interval=5s --health-timeout=3s --health-retries=20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact prior native fixtures on isolated MariaDB
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y php8.3-cli php8.3-mysql php8.3-mbstring php8.3-xml php8.3-curl php8.3-zip php8.3-apcu socat
+          sudo systemctl stop mysql.service || true
+          sudo mkdir -p /var/run/mysqld
+          [[ ! -e /var/run/mysqld/mysqld.sock ]] || exit 77
+          sudo socat UNIX-LISTEN:/var/run/mysqld/mysqld.sock,fork,mode=0777 TCP:127.0.0.1:33306 &
+          for i in {1..20}; do
+            [[ -S /var/run/mysqld/mysqld.sock ]] && break
+            sleep 1
+          done
+          php8.3 -r '$d=new mysqli("localhost","sangit_combo_qa","disposable-combo-qa-only","sangit_combo_qa",0,"/var/run/mysqld/mysqld.sock");if(!str_starts_with($d->server_info,"10.6.28-MariaDB")||$d->query("SELECT DATABASE()")->fetch_row()[0]!=="sangit_combo_qa"||(int)$d->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")->fetch_row()[0]!==0)exit(77);echo "PASS isolated MariaDB ".$d->server_info.PHP_EOL;'
+          [[ $(git hash-object qa/combo-p3b-016/run-p3b.sh) == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]]
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('qa/combo-p3b-016/run-p3b.sh')
+          s=p.read_text()
+          head=s[:s.index('base64 -d "$profile/payload.b64"')]
+          bootstrap=s[s.index('# Fresh WordPress/Woo'):s.index('# Test actual native WP')]
+          start=bootstrap.index('sudo systemctl start mysql.service')
+          stop=bootstrap.index('cat > "$QA_WP_ROOT/wp-config.php"')
+          bootstrap=bootstrap[:start]+'# MariaDB disposable service already provisioned; socket proxy verified above.\n'+bootstrap[stop:]
+          core='''mkdir "$qa/native-core"
+          base64 -d "$repo/qa/combo-wp-preview/payload.b64" > "$qa/native-core.tar.xz"
+          echo "95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  $qa/native-core.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
+          (cd "$qa/native-core"; sha256sum -c SHA256SUMS)
+          '''
+          tail=s[s.index('# Exact P4/P5 0.2.0 APCu native fork test.'):]
+          assert 'sudo systemctl start mysql.service' not in bootstrap
+          assert 'sangit_combo_qa' in bootstrap
+          assert "P4/P5 NATIVE CONCURRENCY AND GATEWAY QA PASS / NO DEPLOY" in tail
+          p.with_name('run-mariadb-derived.sh').write_text(head+bootstrap+core+tail)
+          PY
+          bash -n qa/combo-p3b-016/run-mariadb-derived.sh
+          bash qa/combo-p3b-016/run-mariadb-derived.sh
