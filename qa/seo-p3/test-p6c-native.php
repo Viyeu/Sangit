@@ -34,7 +34,7 @@ ck6c(c6c($a)['reason']==='capability'&&$calls===0&&$reads===0,'anonymous denied'
 wp_set_current_user(1);
 $bad=$a;$bad['id']=1;ck6c(c6c($bad)['reason']==='pilot_scope'&&$reads===0,'pilot guard before option');
 $bad=$a;$bad['observed_at']=time()-901;ck6c(c6c($bad)['reason']==='article_binding'&&$reads===0,'stale guard before option');
-foreach(['site_url'=>'https://other.example/','oauth_scope'=>'other','expires_at'=>time()+10,'access_token'=>'not-a-synthetic-token','expires_at'=>0] as $k=>$v){
+foreach([['site_url','https://other.example/'],['oauth_scope','other'],['expires_at',time()+10],['access_token','not-a-synthetic-token'],['expires_at',0],['expires_at',(string)(time()+3600)]] as [$k,$v]){
     $cfg=$originalCfg;$cfg[$k]=$v;$before=$calls;ck6c(c6c($a)['status']==='blocked'&&$calls===$before,'invalid config '.$k);
 }
 $cfg=$originalCfg;$auth=['state'=>'reconnect'];ck6c(c6c($a)['reason']==='auth_status'&&$calls===0,'revoked status blocked');
