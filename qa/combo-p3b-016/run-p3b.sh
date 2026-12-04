@@ -244,3 +244,23 @@ echo 'PASS isolated atomic cache: 1/4 admissions across native WP processes'
 unset QA_P3B_MODE
 php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(count(wc_get_orders(["limit"=>1,"return"=>"ids","type"=>"shop_order"]))!==0||wc_get_product(70538)->get_stock_quantity()!==5||wc_get_product(70540)->get_stock_quantity()!==5)exit(1);echo "PASS no orders and unchanged synthetic stock\n";'
 echo 'P3B.3 NATIVE HTTP QA PASS / NO DEPLOY'
+
+
+# Exact P4/P5 0.2.0 APCu native fork test. Disposable hosted runner only.
+mkdir "$qa/p4-apcu"
+base64 -d "$profile/p4p5/apcu.b64" > "$qa/p4-apcu.tar.xz"
+echo "8963a92c1b2287f1275f47477602118273194556c6d32c4d95d07ac4a788e1fb  $qa/p4-apcu.tar.xz" | sha256sum -c -
+tar -xJf "$qa/p4-apcu.tar.xz" -C "$qa/p4-apcu"
+(cd "$qa/p4-apcu"; sha256sum -c <<'SUM'
+7730c1da6d3358dbc46ac5b427450a06f7e19a1d9bfa7ad4a7e40912c67d17be  lib/rate-limiter.php
+6cf17e5703bd8acfe3f82794643e55250a23a7725ac7f10c5159ff8e36d4bd7c  tests/native-apcu.php
+SUM
+)
+if ! php8.3 -d apc.enable_cli=1 -r 'exit(function_exists("apcu_enabled")&&apcu_enabled()?0:1);'; then
+  sudo apt-get update -qq
+  sudo apt-get install -y --no-install-recommends php8.3-apcu
+fi
+php8.3 -l "$qa/p4-apcu/lib/rate-limiter.php"
+php8.3 -l "$qa/p4-apcu/tests/native-apcu.php"
+php8.3 -d apc.enable_cli=1 "$qa/p4-apcu/tests/native-apcu.php" | tee "$qa/p4-apcu-results.txt"
+grep -Fx 'NATIVE CLI APCU 3 PASS / 0 FAIL (fork shared segment only; NOT hosting LSAPI proof)' "$qa/p4-apcu-results.txt"
