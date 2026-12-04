@@ -168,11 +168,14 @@ jobs:
           require __DIR__.'/common.php';
           use Automattic\WooCommerce\Checkout\Helpers\ReserveStock;
           use Automattic\WooCommerce\Checkout\Helpers\ReserveStockException;
-          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          // Bootstrap native schema under normal WordPress mysqli reporting; dbDelta probes missing tables.
+          mysqli_report(MYSQLI_REPORT_OFF);
           $n=0;
           if(count(wc_get_orders(['limit'=>1,'return'=>'ids']))!==0)exit(77);
           update_option('woocommerce_custom_orders_table_data_sync_enabled','no');
           update_option('woocommerce_custom_orders_table_enabled',$mode==='hpos'?'yes':'no');
+          if(\Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled()!==($mode==='hpos'))throw new RuntimeException('storage_mode');
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
           $read=conn();$hold=conn();$peer=conn();
           $lock='sangit_r9_qa_sku_70540';
           ck('distinct independent lock connections',$hold->thread_id!==$peer->thread_id&&$hold->thread_id!==$read->thread_id);
