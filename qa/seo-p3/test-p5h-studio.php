@@ -1,0 +1,37 @@
+<?php
+// Reuse one isolated native fixture; no production paths accessed.
+require __DIR__.'/test-p4i-studio.php';
+$base=$n;
+$old=file_get_contents(__DIR__.'/p4i-studio-candidate.php');
+$new=file_get_contents(__DIR__.'/p5h-studio-candidate.php');
+ck(hash('sha256',$old)==='f4835ac745a3a5f886a7d0e64c608b15c40f11a881b95304cb6c74e140b9ae22','exact Studio baseline');
+$load="        require_once __DIR__.'/class-p5h-storage-admin.php';\n";
+$dispatch="            if ((\$_POST['action'] ?? null) === AISEOS_SEO_P5H_Storage_Admin::ACTION) {\n                AISEOS_SEO_P5H_Storage_Admin::result_page(\$_SERVER['REQUEST_METHOD'] ?? '', \$_POST);\n                return;\n            }\n";
+$card="        echo AISEOS_SEO_P5H_Storage_Admin::card();\n";
+foreach([$load,$dispatch,$card] as $part)ck(substr_count($new,$part)===1,'one exact insertion');
+ck(str_replace([$load,$dispatch,$card],'',$new)===$old,'reverse diff exact');
+if(!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')throw new RuntimeException('fixture guard');
+foreach(['p5g-storage-probe.php','p5h-storage-admin.php'] as $f)if(!copy(__DIR__.'/'.$f,$pkg.'/class-'.$f))throw new RuntimeException('fixture copy failed');
+require $pkg.'/class-p5h-storage-admin.php';
+$action=AISEOS_SEO_P5H_Storage_Admin::ACTION;
+wp_set_current_user(1);
+$body=['action'=>$action,'_wpnonce'=>wp_create_nonce($action)];
+add_filter('query',$guard,PHP_INT_MAX);
+ck(strpos(AISEOS_SEO_P5H_Storage_Admin::card(),'Kiểm tra kho riêng')!==false&&!class_exists('AISEOS_SEO_P5G_Storage_Probe',false),'GET card no probe load');
+ck(AISEOS_SEO_P5H_Storage_Admin::submit('GET',$body)['http']===405,'GET denied');
+wp_set_current_user(0);
+ck(AISEOS_SEO_P5H_Storage_Admin::card()===''&&AISEOS_SEO_P5H_Storage_Admin::submit('POST',$body)['http']===403,'anonymous denied');
+wp_set_current_user($subscriber);
+ck(AISEOS_SEO_P5H_Storage_Admin::card()===''&&AISEOS_SEO_P5H_Storage_Admin::submit('POST',$body)['http']===403,'subscriber denied');
+wp_set_current_user(1);
+ck(AISEOS_SEO_P5H_Storage_Admin::submit('POST',$body+['path'=>'qa'])['http']===400,'client path denied');
+ck(AISEOS_SEO_P5H_Storage_Admin::submit('POST',['action'=>$action,'_wpnonce'=>[$body['_wpnonce']]])['http']===400,'array nonce denied');
+ck(AISEOS_SEO_P5H_Storage_Admin::submit('POST',['action'=>$action,'_wpnonce'=>wp_create_nonce(AISEOS_SEO_P4I_Admin_Preview::ACTION)])['http']===403,'P4 nonce denied');
+ck(!class_exists('AISEOS_SEO_P5G_Storage_Probe',false),'rejected requests never load probe');
+$r=AISEOS_SEO_P5H_Storage_Admin::submit('POST',$body);
+ck($r['http']===409&&strpos($r['html'],'PHP đọc file mẫu: BLOCKED')!==false,'native wrong site root fail closed');
+ck(strpos($r['html'],'/home/')===false&&strpos($r['html'],'SANGIT SEO PRIVATE')===false&&strpos($r['html'],'<form')===false,'no sensitive output or action controls');
+ck($writes===0&&$net===0&&$mail===0,'zero candidate SQL writes HTTP mail');
+remove_filter('query',$guard,PHP_INT_MAX);
+file_put_contents($pkg.'/class-p2-studio.php',$new);
+echo 'P5H STORAGE ADMIN QA '.($n-$base).'/'.($n-$base)."\n";
