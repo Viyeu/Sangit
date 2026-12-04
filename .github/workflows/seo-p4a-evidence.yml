@@ -115,6 +115,10 @@ jobs:
           php -l test-p7a-decision.php
           php test-p7a-decision.php
           sha256sum p7a-decision.php test-p7a-decision.php
+          php -l p7b-presentation.php
+          php -l test-p7b-presentation.php
+          php test-p7b-presentation.php "$RUNNER_TEMP/p7b-preview.html"
+          sha256sum p7b-presentation.php test-p7b-presentation.php
           php -l p5e-claim-review.php
           php -l test-p5e-claim-review.php
           P5E_DIR=$(mktemp -d /tmp/p5e-XXXXXXXX)
