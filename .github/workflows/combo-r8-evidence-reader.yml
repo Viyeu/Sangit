@@ -1,0 +1,772 @@
+name: SangIT R8 independent read-only reconciliation evidence QA
+on:
+  push:
+    branches: ['qa/combo-wp-preview-native-20261204']
+    paths: ['.github/workflows/combo-r8-evidence-reader.yml']
+permissions:
+  contents: read
+jobs:
+  native-maria-woo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [legacy, hpos]
+        stage: [marker, flag]
+    env:
+      FAULT_MODE: ${{ matrix.mode }}
+      FAULT_REPORT: 'off'
+      FAULT_STAGE: ${{ matrix.stage }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: MariaDB exact fixture replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP ]] || exit 77
+          repo=$PWD
+          profile="$repo/qa/combo-p3b-016"
+          [[ $(git hash-object "$profile/run-p3b.sh") == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-apcu
+          qa=$(mktemp -d "$RUNNER_TEMP/combo-maria-wc.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          # Fresh WordPress/Woo, never a copy of a live database or wp-config.
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://wordpress.org/latest.tar.gz -o "$qa/wp.tar.gz"
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$qa/woo.zip"
+          (cd "$qa"; sha256sum -c <<'SUM'
+          053857d980eaee8702c617c685948becb9be2523ba0dcbc98e4dbb2300367c79  wp.tar.gz
+          1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  woo.zip
+          SUM
+          )
+          tar -xzf "$qa/wp.tar.gz" -C "$qa"
+          unzip -q "$qa/woo.zip" -d "$qa/wordpress/wp-content/plugins"
+          export QA_WP_ROOT="$qa/wordpress" WP_ENVIRONMENT_TYPE=local
+          # Fresh MariaDB container only; exact socket expected by the already-tested fixture.
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          sudo systemctl stop mysql.service
+          [[ ! -S /var/run/mysqld/mysqld.sock ]] || exit 77
+          sudo install -d -m 0777 /var/run/mysqld
+          image='mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760'
+          container=sangit-combo-maria-qa
+          ! docker inspect "$container" >/dev/null 2>&1 || exit 77
+          docker run -d --name "$container" --network none -e MARIADB_ROOT_PASSWORD=synthetic-fixture-only -v /var/run/mysqld:/var/run/mysqld "$image"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$qa"' EXIT
+          socket=/var/run/mysqld/mysqld.sock
+          db=(docker exec -i -e MYSQL_PWD=synthetic-fixture-only "$container" mariadb -uroot --protocol=socket --socket="$socket")
+          ready=0
+          for i in {1..60}; do
+            # Wait until the temporary initialization server is stopped and PID1 is the final server.
+            if docker exec "$container" sh -c '[ "$(cat /proc/1/comm)" = mariadbd ]' >/dev/null 2>&1 && [[ -S $socket ]] && "${db[@]}" -Nse "SELECT VERSION()" 2>/dev/null | grep -q '^10\.6\.28-MariaDB'; then ready=1; break; fi
+            sleep 1
+          done
+          [[ $ready == 1 ]] || { docker logs "$container"; exit 1; }
+          "${db[@]}" -Nse "SELECT VERSION()"
+          [[ $("${db[@]}" -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='sangit_combo_qa'") == 0 ]] || exit 77
+          "${db[@]}" <<'SQL'
+          CREATE DATABASE sangit_combo_qa;
+          CREATE USER 'sangit_combo_qa'@'localhost' IDENTIFIED BY 'disposable-combo-qa-only';
+          GRANT ALL PRIVILEGES ON sangit_combo_qa.* TO 'sangit_combo_qa'@'localhost';
+          SQL
+          cat > "$QA_WP_ROOT/wp-config.php" <<'PHP'
+          <?php
+          define('DB_NAME','sangit_combo_qa');
+          define('DB_USER','sangit_combo_qa');
+          define('DB_PASSWORD','disposable-combo-qa-only');
+          define('DB_HOST','localhost:/var/run/mysqld/mysqld.sock');
+          define('DB_CHARSET','utf8mb4');
+          define('DB_COLLATE','');
+          define('WP_HOME','http://combo-qa.invalid');
+          define('WP_SITEURL',WP_HOME);
+          define('WP_HTTP_BLOCK_EXTERNAL',true);
+          define('DISABLE_WP_CRON',true);
+          define('AUTOMATIC_UPDATER_DISABLED',true);
+          define('WP_DEBUG',false);
+          $table_prefix='qa_combo_';
+          if (!defined('ABSPATH')) define('ABSPATH',__DIR__.'/');
+          require_once ABSPATH.'wp-settings.php';
+          PHP
+          mkdir "$QA_WP_ROOT/wp-content/mu-plugins"
+          cat > "$QA_WP_ROOT/wp-content/mu-plugins/qa-no-mail.php" <<'PHP'
+          <?php
+          if (DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local') exit(77);
+          add_filter('pre_wp_mail','__return_true');
+          PHP
+          php8.3 -r 'define("WP_INSTALLING",true);require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||get_bloginfo("version")!=="7.1.5"||is_blog_installed())exit(77);require_once ABSPATH."wp-admin/includes/upgrade.php";wp_install("Combo isolated QA","qa_admin","qa@example.invalid",false,"","qa-disposable-password");wp_installing(false);update_option("woocommerce_currency","VND");update_option("woocommerce_calc_taxes","no");update_option("woocommerce_manage_stock","yes");require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("woocommerce/woocommerce.php");if(is_wp_error($e))throw new RuntimeException($e->get_error_message());echo "PASS disposable bootstrap\n";'
+          
+          mkdir "$qa/native-core"
+          base64 -d "$repo/qa/combo-wp-preview/payload.b64" > "$qa/native-core.tar.xz"
+          echo '95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  '"$qa/native-core.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
+          (cd "$qa/native-core"; sha256sum -c SHA256SUMS)
+          
+          native="$profile/native-http"
+          [[ $(git hash-object "$native/seed.php") == 121042ef2cf586d307f9d64a7c63701b8c26052f ]]
+          php8.3 "$native/seed.php" | tee "$qa/seed.txt"
+          grep -Fx 'HTTP FIXTURE SEED PASS' "$qa/seed.txt"
+          # Exact P4/P5 0.2.0 APCu native fork test. Disposable hosted runner only.
+          mkdir "$qa/p4-apcu"
+          base64 -d "$profile/p4p5/apcu.b64" > "$qa/p4-apcu.tar.xz"
+          echo "8963a92c1b2287f1275f47477602118273194556c6d32c4d95d07ac4a788e1fb  $qa/p4-apcu.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/p4-apcu.tar.xz" -C "$qa/p4-apcu"
+          (cd "$qa/p4-apcu"; sha256sum -c <<'SUM'
+          7730c1da6d3358dbc46ac5b427450a06f7e19a1d9bfa7ad4a7e40912c67d17be  lib/rate-limiter.php
+          6cf17e5703bd8acfe3f82794643e55250a23a7725ac7f10c5159ff8e36d4bd7c  tests/native-apcu.php
+          SUM
+          )
+          if ! php8.3 -d apc.enable_cli=1 -r 'exit(function_exists("apcu_enabled")&&apcu_enabled()?0:1);'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends php8.3-apcu
+          fi
+          php8.3 -l "$qa/p4-apcu/lib/rate-limiter.php"
+          php8.3 -l "$qa/p4-apcu/tests/native-apcu.php"
+          php8.3 -d apc.enable_cli=1 "$qa/p4-apcu/tests/native-apcu.php" | tee "$qa/p4-apcu-results.txt"
+          grep -Fx 'NATIVE CLI APCU 3 PASS / 0 FAIL (fork shared segment only; NOT hosting LSAPI proof)' "$qa/p4-apcu-results.txt"
+          
+          
+          
+          # Native Woo P4/P5 0.2.1 QA only. Reuse the already verified disposable WP fixture.
+          p5="$qa/p4p5-native"
+          mkdir "$p5"
+          cat "$profile/p4p5/woo-01.b64" "$profile/p4p5/woo-02.b64" "$profile/p4p5/woo-03.b64" "$profile/p4p5/woo-04.b64" | base64 -d > "$qa/p4p5-native.tar.xz"
+          echo "5a75db2fc314b8254265fdecf436bd91d745e97e301657ff8cad0efe7cf3e717  $qa/p4p5-native.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/p4p5-native.tar.xz" -C "$p5"
+          mkdir -p "$p5/tests"
+          cp "$qa/native-core/quote.php" "$p5/lib/quote.php"
+          cp "$qa/p4-apcu/lib/rate-limiter.php" "$p5/lib/rate-limiter.php"
+          cp "$qa/p4-apcu/tests/native-apcu.php" "$p5/tests/native-apcu.php"
+          echo "eab0cebf4d057476da015b019f922d3102033e7ddca68429cf5e0b520658c40c  $p5/native/run-native.sh" | sha256sum -c -
+          # 0.2.2 compatibility repair. Verify the original artifact before deriving a reviewed candidate.
+          (cd "$p5"; sha256sum -c native-SHA256SUMS)
+          python3 - "$p5" <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          import sys
+          root=Path(sys.argv[1])
+          p=root/'lib/mysql-options.php'
+          s=p.read_text()
+          assert sha256(p.read_bytes()).hexdigest()=='34b23e844498ac1d4fad68bae7e310ebfb0eb94a3a3319c571f903483c483d97'
+          a="""        $r=$this->one('SELECT @@in_transaction AS in_tx, @@autocommit AS autocommit');
+                  if(!$r||(string)$r['in_tx']!=='0'||(string)$r['autocommit']!=='1')throw new \\RuntimeException('existing_tx');
+                  if(!$this->db->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')||!$this->db->begin_transaction())throw new \\RuntimeException('begin');"""
+          b="""        // MySQL does not expose MariaDB's @@in_transaction variable.
+                  $r=$this->one('SELECT @@session.autocommit AS autocommit');
+                  if(!$r||(string)$r['autocommit']!=='1')throw new \\RuntimeException('existing_tx');
+                  // Next-transaction SET (not SESSION) rejects an already active transaction on both engines.
+                  // Never issue BEGIN or rollback on failure: either could affect a caller-owned transaction.
+                  try {
+                      if(!$this->db->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'))throw new \\RuntimeException('transaction_gate',$this->db->errno);
+                  } catch(\\Throwable $e) {
+                      throw new \\RuntimeException((int)$e->getCode()===1568?'existing_tx':'transaction_gate',0,$e);
+                  }
+                  if(!$this->db->begin_transaction())throw new \\RuntimeException('begin');"""
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          assert sha256(p.read_bytes()).hexdigest()=='5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2'
+          p=root/'native/woo-test.php'
+          s=p.read_text()
+          a='$ledger=new Reservation(new MySqlOptions($db,$table,false,true));'
+          b="""// Reproduce the original prepare fault on MySQL; MariaDB is allowed to support it.
+          $originalErrno=0;try{$old=$db->prepare('SELECT @@in_transaction AS in_tx, @@autocommit AS autocommit');if($old===false)$originalErrno=$db->errno;else $old->close();}catch(mysqli_sql_exception $e){$originalErrno=$e->getCode();}
+          $isMaria=str_contains(strtolower($db->server_info),'mariadb');
+          ck('original transaction guard diagnostic', $isMaria?$originalErrno===0:$originalErrno===1193);
+          echo 'DB engine '.($isMaria?'MariaDB':'MySQL').' original_prepare_errno='.$originalErrno.PHP_EOL;
+          $rows=new MySqlOptions($db,$table,false,true);
+          // Guard against caller-owned transactions, including a real uncommitted write.
+          $probe='sangit_combo_qa_tx_'.bin2hex(random_bytes(12));
+          $peer=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,'/var/run/mysqld/mysqld.sock');
+          $db->begin_transaction();
+          try {
+           $i=$db->prepare("INSERT INTO qa_combo_options (option_name,option_value,autoload) VALUES (?,'fixture','no')");$i->bind_param('s',$probe);$i->execute();$i->close();
+           $called=false;$denied=false;try{$rows->atomic(function()use(&$called){$called=true;});}catch(RuntimeException $e){$denied=$e->getMessage()==='existing_tx';}
+           ck('existing transaction denied before callback',$denied&&!$called);
+           $q=$peer->prepare('SELECT COUNT(*) AS n FROM qa_combo_options WHERE option_name=?');$q->bind_param('s',$probe);$q->execute();ck('caller transaction not committed',(int)$q->get_result()->fetch_assoc()['n']===0);$q->close();
+           $q=$db->prepare('SELECT COUNT(*) AS n FROM qa_combo_options WHERE option_name=?');$q->bind_param('s',$probe);$q->execute();ck('caller transaction not rolled back',(int)$q->get_result()->fetch_assoc()['n']===1);$q->close();
+          }finally{$db->rollback();$peer->close();}
+          $db->autocommit(false);try{$denied=false;try{$rows->atomic(static fn()=>throw new LogicException('unexpected callback'));}catch(RuntimeException $e){$denied=$e->getMessage()==='existing_tx';}ck('autocommit disabled denied',$denied);}finally{$db->autocommit(true);}
+          ck('transaction gate restored',$rows->atomic(static fn()=>true)===true);
+          $ledger=new Reservation($rows);"""
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          assert sha256(p.read_bytes()).hexdigest()=='a003145808682a53c14bcce630f3b635be9a3efd93cc5fe427340ee30e214e48'
+          p=root/'native-SHA256SUMS'
+          s=p.read_text()
+          for old,new in [('34b23e844498ac1d4fad68bae7e310ebfb0eb94a3a3319c571f903483c483d97','5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2'),('d1920f570ef2658620054f468b234368a6bb6e1f1ce3eb12947ab6bd93dfee6c','a003145808682a53c14bcce630f3b635be9a3efd93cc5fe427340ee30e214e48')]:
+              assert s.count(old)==1
+              s=s.replace(old,new)
+          p.write_text(s)
+          PY
+          php8.3 -l "$p5/lib/mysql-options.php"
+          bash "$p5/native/run-native.sh"
+          
+          
+          # P4/P5 concurrent native order and exact VietQR gateway QA. Disposable DB only.
+          [[ $(git hash-object "$profile/p4p5/extra.php") == a43280aed76153769c38502a05647f2b44f53af2 ]]
+          [[ $(git hash-object "$profile/p4p5/gateway-1.0.3.php") == 470e348af4c010e304ab2b916f7c7235b7ab90de ]]
+          echo "5e28e866375277a77e81fbdd0de9d42367959d4bbfd6c9aecac89eacaa3e3fd4  $profile/p4p5/gateway-1.0.3.php" | sha256sum -c -
+          cp "$profile/p4p5/extra.php" "$p5/native/extra.php"
+          php8.3 -l "$p5/native/extra.php"
+          gateway="$QA_WP_ROOT/wp-content/plugins/sangit-vietqr-payment/sangit-vietqr-payment.php"
+          mkdir "$(dirname "$gateway")"
+          cp "$profile/p4p5/gateway-1.0.3.php" "$gateway"
+          # Synthetic, deliberately non-real bank and account. No real QR fetch or payment.
+          php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_sangit_vietqr_settings",["enabled"=>"yes","bank_id"=>"QATEST","account_no"=>"QAFIXTURE","account_name"=>"QA ONLY","note_prefix"=>"QA","template"=>"compact2"]);require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("sangit-vietqr-payment/sangit-vietqr-payment.php");if(is_wp_error($e))throw new RuntimeException("fixture activation");echo "PASS disposable gateway fixture activation\n";'
+          php8.3 "$p5/native/extra.php" original | tee "$qa/gateway-original.txt"
+          grep -Fx 'GATEWAY ORIGINAL DEFECT REPRODUCTION 3 PASS / NOT ACCEPTANCE' "$qa/gateway-original.txt"
+          # Derive reviewed payment-instructions guard ONLY in disposable QA, preserve original source.
+          python3 - "$gateway" <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          import sys
+          p=Path(sys.argv[1])
+          s=p.read_text()
+          assert sha256(p.read_bytes()).hexdigest()=='5e28e866375277a77e81fbdd0de9d42367959d4bbfd6c9aecac89eacaa3e3fd4'
+          pairs=[
+          ("if ( ! $order || $this->id !== $order->get_payment_method() ) {","if ( ! $order instanceof WC_Order || ! $this->can_render_payment( $order ) ) {"),
+          ("if ( $sent_to_admin || ! $order instanceof WC_Order || $this->id !== $order->get_payment_method() ) {","if ( $sent_to_admin || ! $order instanceof WC_Order || ! $this->can_render_payment( $order ) ) {"),
+          ("if ( '' === $this->bank_id || '' === $this->account_no || 'VND' !== $order->get_currency() ) {","if ( ! $this->can_render_payment( $order ) ) {"),
+          ]
+          for a,b in pairs:
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          a="\t\t\tprivate function get_qr_url( WC_Order $order ) {"
+          b="""\t\t\t/** Only unpaid, payable VND orders may expose bank instructions. */
+          \t\t\tprivate function can_render_payment( WC_Order $order ) {
+          \t\t\t\t$amount = $order->get_total();
+          \t\t\t\treturn 'yes' === $this->enabled
+          \t\t\t\t\t&& $order->get_id() > 0
+          \t\t\t\t\t&& $this->id === $order->get_payment_method()
+          \t\t\t\t\t&& $order->has_status( array( 'pending', 'on-hold' ) )
+          \t\t\t\t\t&& ! $order->is_paid() && ! $order->get_date_paid()
+          \t\t\t\t\t&& 'VND' === $order->get_currency()
+          \t\t\t\t\t&& '' !== $this->bank_id && '' !== $this->account_no
+          \t\t\t\t\t&& is_numeric( $amount ) && is_finite( (float) $amount ) && (float) $amount > 0
+          \t\t\t\t\t&& (float) $order->get_total_refunded() === 0.0;
+          \t\t\t}
+          
+          """+a
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          print("GATEWAY GUARD CANDIDATE SHA256",sha256(p.read_bytes()).hexdigest())
+          PY
+          php8.3 -l "$gateway"
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            php8.3 "$p5/native/extra.php" "$mode" | tee "$qa/extra-$mode.txt"
+          done
+          grep -Fx 'NATIVE EXTRA legacy 24 PASS / 0 FAIL (concurrent real WC CRUD, synthetic gateway, no external QR or money)' "$qa/extra-legacy.txt"
+          grep -Fx 'NATIVE EXTRA hpos 24 PASS / 0 FAIL (concurrent real WC CRUD, synthetic gateway, no external QR or money)' "$qa/extra-hpos.txt"
+          echo 'P4/P5 NATIVE CONCURRENCY AND GATEWAY QA PASS / NO DEPLOY'
+          
+          echo '5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2  '"$p5/lib/mysql-options.php" | sha256sum -c -
+          echo 'e0d129ff6b18059d7fd55f523f0f9d997c96c2d73887d5e56c72cd6b0b51c610  '"$gateway" | sha256sum -c -
+          echo 'NATIVE MARIADB WOO SCOPED PASS / NO DEPLOY'
+          # R4 exact local QA overlay, no runtime installation
+          mkdir -p "$qa/r4/lib"
+          printf '%s' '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' | base64 -d > "$qa/r4.tar.xz"
+          echo "4ed229db0eea050c475d47f70ba7b34c943d765a84b64cd268f45584e7b395b7  $qa/r4.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/r4.tar.xz" -C "$qa/r4"
+          cp "$p5/lib/"{business-policy.php,checkout-flow.php,mysql-options.php,order-intent.php,quote.php,reservation.php} "$qa/r4/lib/"
+          find "$qa/r4" -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            php8.3 "$qa/r4/qa/test-native-adapter.php" "$mode" | tee "$qa/r4-$mode.txt"
+            grep -Fx "NATIVE R4 $mode 12 PASS / 0 FAIL (synthetic Woo CRUD, separate read worker, no payment)" "$qa/r4-$mode.txt"
+          done
+          echo 'R4 NATIVE ADAPTER SCOPED PASS / NO DEPLOY'
+          # R5: derive only a QA fixture from the exact R4 files; do not install it.
+          (cd "$qa/r4"; sha256sum -c <<'SUM'
+          8ce9973d114441cdfa5c825d92b5d025527dafe2991e202d3b1aa19a071eec5c  qa/woo-port.php
+          dcca5de0ad0e67f7cae5b9b7a4f41e20bdcf772e094a92087f7aa6b75042f598  qa/read-order-worker.php
+          4e98f372644a778d889685289a0146503c2f168ed28e6872e9ee9c0017071ad7  qa/test-native-adapter.php
+          SUM
+          )
+          cp -a "$qa/r4" "$qa/r5"
+          python3 - "$qa/r5" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1])/'qa'
+          def replace(path,a,b):
+              f=p/path;s=f.read_text();assert s.count(a)==1,(path,a)
+              f.write_text(s.replace(a,b))
+          replace('woo-port.php',"$o->add_meta_data(self::META.'operation',$op,true);","$o->add_meta_data(self::META.'operation',$op,true);\n        $o->add_meta_data('_sangit_combo_qa_op_'.substr($op,0,30),$op,true);")
+          # WC 11.3.1 save() swallows Exception; fixture-only subtype propagates it.
+          replace('woo-port.php','final class WooPort {',r"""final class StrictQaOrder extends \WC_Order {
+              protected function handle_exception($e,$message='Error') {
+                  throw $e;
+              }
+          }
+          final class WooPort {""")
+          replace('woo-port.php',r'$o=new \WC_Order();','$o=new StrictQaOrder();')
+          replace('woo-port.php',"$o->update_status('on-hold','Synthetic native QA, unpaid');return $id;",r"if($o->update_status('on-hold','Synthetic native QA, unpaid')!==true)throw new \RuntimeException('status_save_unknown');return $id;")
+          replace('read-order-worker.php',"""    // Scan only the bounded EMPTY-store fixture. Never use this scan as production lookup.
+              $ids=wc_get_orders(['limit'=>33,'return'=>'ids','type'=>'shop_order','status'=>array_keys(wc_get_order_statuses())]);
+              if(!is_array($ids)||count($ids)>32)throw new RuntimeException('scan_incomplete');""","""    require_once __DIR__.'/indexed-locator.php';
+              $ids=qa_indexed_ids($x['operation']);""")
+          replace('read-order-worker.php',"if($op!==$x['operation'])continue;","if($op!==$x['operation']||$o->get_meta('_sangit_combo_qa_op_'.substr($op,0,30),true)!==$op)throw new RuntimeException('marker_mismatch');")
+          PY
+          cat > "$qa/r5/qa/indexed-locator.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          use SangIT\Combo\P4P5\NativeQA\Scope;
+          use Automattic\WooCommerce\Utilities\OrderUtil;
+          function qa_indexed_ids(string $op,bool $explain=false):array {
+              Scope::check();
+              if(!preg_match('/\A[a-f0-9]{64}\z/D',$op))throw new RuntimeException('operation');
+              $key='_sangit_combo_qa_op_'.substr($op,0,30);
+              $hpos=OrderUtil::custom_orders_table_usage_is_enabled();
+              $table=$hpos?'qa_combo_wc_orders_meta':'qa_combo_postmeta';
+              $column=$hpos?'order_id':'post_id';
+              mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+              $db=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,'/var/run/mysqld/mysqld.sock');
+              try {
+                  if(!str_starts_with($db->server_info,'10.6.28-MariaDB')||$db->query('SELECT DATABASE()')->fetch_row()[0]!==DB_NAME)throw new RuntimeException('db_scope');
+                  // Discover a native index whose leading key covers the full operation marker.
+                  $indices=$db->query("SHOW INDEX FROM $table")->fetch_all(MYSQLI_ASSOC);
+                  $index=null;
+                  foreach($indices as $idx){
+                      if((int)$idx['Seq_in_index']===1&&$idx['Column_name']==='meta_key'&&($idx['Sub_part']===null||(int)$idx['Sub_part']>=strlen($key))&&preg_match('/\A[A-Za-z0-9_]+\z/D',$idx['Key_name'])){$index=$idx['Key_name'];break;}
+                  }
+                  if($index===null)throw new RuntimeException('native_index_missing');
+                  // No status or owner filter: duplicates, trashed or foreign records must not be hidden.
+                  $sql="SELECT $column AS id,meta_key,meta_value FROM $table FORCE INDEX (\x60$index\x60) WHERE meta_key=? LIMIT 3";
+                  $st=$db->prepare(($explain?'EXPLAIN ':'').$sql);$st->bind_param('s',$key);$st->execute();$rows=$st->get_result()->fetch_all(MYSQLI_ASSOC);$st->close();
+                  if($explain){if(count($rows)!==1||$rows[0]['key']!==$index||!in_array($rows[0]['type'],['ref','range','const'],true))throw new RuntimeException('index_plan');return $rows;}
+                  if(count($rows)>2)throw new RuntimeException('too_many_matches');
+                  $out=[];
+                  foreach($rows as $r){$id=(int)$r['id'];if($id<1||$r['meta_key']!==$key||$r['meta_value']!==$op||in_array($id,$out,true))throw new RuntimeException('marker_invalid');$out[]=$id;}
+                  return $out;
+              }finally{$db->close();}
+          }
+          PHP
+          # R6 candidate: strict error delivery scoped to the single Woo write.
+          # WordPress query() cannot enter its errno-2006 retry branch when mysqli throws.
+          # Never change the global default; restore caller state even on failure.
+          python3 - "$qa/r5/qa/woo-port.php" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]);s=p.read_text()
+          a='    public function create(array $s,string $op):int {'
+          b=r"""    public function create(array $s,string $op):int {
+                  Scope::check();
+                  $driver=new \mysqli_driver();
+                  $previous=$driver->report_mode;
+                  try {
+                      \mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+                      if($driver->report_mode!==(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT))throw new \RuntimeException('strict_write_unavailable');
+                      return $this->createStrict($s,$op);
+                  } finally {
+                      \mysqli_report($previous);
+                  }
+              }
+              private function createStrict(array $s,string $op):int {"""
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          PY
+          php8.3 -l "$qa/r5/qa/woo-port.php"
+          sha256sum "$qa/r5/qa/woo-port.php"
+          # R5 retains all R4 assertions, then exercises independent indexed reads and actual WC write faults.
+          cp "$qa/r5/qa/test-native-adapter.php" "$qa/r5/qa/test-indexed.php"
+          cat >> "$qa/r5/qa/test-indexed.php" <<'PHP'
+          require_once __DIR__.'/indexed-locator.php';
+          $n=0;
+          $denied=function(callable $f):bool{try{$f();return false;}catch(Throwable $e){return true;}};
+          [$raw,$stored,$intent,$op]=$make();
+          ck('native index EXPLAIN',count(qa_indexed_ids($op,true))===1);
+          $noise=[];
+          try{
+              for($i=0;$i<34;$i++){$o=new WC_Order();$o->set_created_via('qa-index-noise');$o->set_status('pending');$noise[]=$o->save();}
+              ck('unrelated order population exceeds former scan cap',count($noise)===34&&count(wc_get_orders(['limit'=>35,'return'=>'ids','type'=>'shop_order']))>=34);
+              ck('indexed empty lookup with unrelated population',$adapter->findAll($owner,$op)===[]);
+              $before=$port->creates;$result=$coordinator->submit($raw,$stored,$snap,$now);
+              ck('indexed create succeeds with unrelated orders',$result['state']==='VERIFIED_OFFLINE'&&$port->creates===$before+1);
+              $id=$result['order_id'];ck('exact indexed locator',qa_indexed_ids($op)===[$id]);
+              ck('indexed replay no duplicate',$coordinator->submit($raw,$stored,$snap,$now)['state']==='REPLAY_VERIFIED_OFFLINE'&&$port->creates===$before+1);
+              $o=wc_get_order($id);$o->update_status('cancelled','Synthetic cancel');
+              ck('cancelled marker remains discoverable',qa_indexed_ids($op)===[$id]);
+              ck('cancelled replay denied',$coordinator->submit($raw,$stored,$snap,$now)['state']==='RECONCILE_ONLY');
+              $clean($id);
+          }finally{foreach($noise as $id){$o=wc_get_order($id);if(!$o instanceof WC_Order||$o->get_created_via()!=='qa-index-noise')throw new RuntimeException('noise_scope');$o->delete(true);}}
+          [$raw,$stored,$intent,$op]=$make();$id=$port->create($snap,$op);$o=wc_get_order($id);$o->update_meta_data('_sangit_combo_qa_owner',h('foreign'));$o->save();
+          ck('foreign marker not hidden by query',qa_indexed_ids($op)===[$id]&&$denied(fn()=>$adapter->findAll($owner,$op)));
+          $before=$port->creates;ck('foreign marker blocks creation',$coordinator->submit($raw,$stored,$snap,$now)['state']==='RECONCILE_ONLY'&&$port->creates===$before);$clean($id);
+          [$raw,$stored,$intent,$op]=$make();$id=$port->create($snap,$op);$o=wc_get_order($id);$o->update_meta_data('_sangit_combo_qa_op_'.substr($op,0,30),'wrong');$o->save();
+          ck('corrupt marker denied',$denied(fn()=>qa_indexed_ids($op)));$clean($id);
+          [$raw,$stored,$intent,$op]=$make();$ids=[];for($i=0;$i<3;$i++)$ids[]=$port->create($snap,$op);
+          ck('three matches fail closed',$denied(fn()=>qa_indexed_ids($op)));foreach($ids as $id)$clean($id);
+          // Throw after the real Woo order save callback; this is an actual partial CRUD execution, not a protocol fault.
+          [$raw,$stored,$intent,$op]=$make();$before=$port->creates;$fired=false;$savedId=0;
+          $hook=function($o)use($op,&$fired,&$savedId){if(!$fired&&$o instanceof WC_Order&&$o->get_created_via()==='sangit-combo-native-qa'&&$o->get_meta('_sangit_combo_qa_operation',true)===$op){$fired=true;$savedId=$o->get_id();throw new RuntimeException('synthetic_after_real_save');}};
+          add_action('woocommerce_after_order_object_save',$hook,PHP_INT_MAX,1);
+          try{$result=$coordinator->submit($raw,$stored,$snap,$now);}finally{remove_action('woocommerce_after_order_object_save',$hook,PHP_INT_MAX);}
+          ck('real Woo save hook interrupted',$fired&&$savedId>0&&$port->creates===$before+1);
+          echo 'INTERRUPTED CHECKOUT STATE '.($result['state']??'missing').PHP_EOL;
+          ck('interrupted checkout no authorization',$result['state']==='RECONCILE_ONLY'&&$result['payment_authorized']===false);
+          ck('interrupted ledger uncertain',$ledger->lookup($intent)['state']==='UNCERTAIN');
+          ck('independent indexed marker after interrupted save',qa_indexed_ids($op)===[$savedId]);
+          ck('interrupted replay never creates again',$coordinator->submit($raw,$stored,$snap,$now)['state']==='RECONCILE_ONLY'&&$port->creates===$before+1);
+          $clean($savedId);
+          // Missing marker after an otherwise complete order must not permit a replay or new write.
+          [$raw,$stored,$intent,$op]=$make();$result=$coordinator->submit($raw,$stored,$snap,$now);
+          ck('complete order before marker loss',$result['state']==='VERIFIED_OFFLINE');
+          $id=$result['order_id'];$o=wc_get_order($id);$o->delete_meta_data('_sangit_combo_qa_op_'.substr($op,0,30));$o->save();$before=$port->creates;
+          ck('completed ledger marker lost fails closed',qa_indexed_ids($op)===[]&&$coordinator->submit($raw,$stored,$snap,$now)['state']==='RECONCILE_ONLY'&&$port->creates===$before);$clean($id);
+          // Existing authoritative snapshot and confirmation guards: no runtime tax enable or real guest.
+          [$raw,$stored,$intent,$op]=$make();$before=$port->creates;
+          ck('expired confirmation denied',$denied(fn()=>$coordinator->submit($raw,$stored,$snap,$stored['expires_at'])));
+          ck('unconfirmed denied',$denied(fn()=>$coordinator->submit(array_replace($raw,['confirmed'=>false]),$stored,$snap,$now)));
+          ck('changed owner denied',$denied(fn()=>$coordinator->submit($raw,$stored,array_replace($snap,['owner'=>h('foreign')]),$now)));
+          ck('requote binding denied',$denied(fn()=>$coordinator->submit($raw,$stored,array_replace($snap,['binding'=>h('changed')]),$now)));
+          ck('invalid business inputs no create',$port->creates===$before&&$ledger->lookup($intent)['decision']==='NOT_FOUND');
+          if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
+          ck('R5 fixture cleanup and stock restored',count(wc_get_orders(['limit'=>1,'return'=>'ids']))===0&&wc_get_product(70538)->get_stock_quantity()===5);
+          echo "NATIVE R5 $mode $n PASS / 0 FAIL (indexed lookup and after-save interruption; not DB disconnect)\n";
+          PHP
+          find "$qa/r5/qa" -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
+          sha256sum "$qa/r5/qa/"{woo-port.php,read-order-worker.php,indexed-locator.php,test-indexed.php}
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            php8.3 "$qa/r5/qa/test-indexed.php" "$mode" | tee "$qa/r5-$mode.txt"
+            grep -Fx "NATIVE R5 $mode 25 PASS / 0 FAIL (indexed lookup and after-save interruption; not DB disconnect)" "$qa/r5-$mode.txt"
+          done
+          echo 'R5 INDEXED LOOKUP AND CRUD INTERRUPTION SCOPED PASS / NO DEPLOY'
+          # Preserve the exact R6 candidate and reproduce missing stock evidence first.
+          echo "f9d34dab6b3b17328b74eb4891bf890f23d89403dc2873173b09e7c4183d285b  $qa/r5/qa/woo-port.php" | sha256sum -c -
+          python3 - "$qa/r5/qa" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]);s=(p/'test-native-adapter.php').read_text()
+          anchor="[$raw,$stored,$intent,$op]=$make();ck('fresh lookup empty',"
+          assert s.count(anchor)==1
+          (p/'test-stock-proof.php').write_text(s[:s.index(anchor)])
+          PY
+          cat >> "$qa/r5/qa/test-stock-proof.php" <<'PHP'
+          require_once __DIR__.'/indexed-locator.php';
+          $profile=$argv[2]??'';if(!in_array($profile,['baseline','guard'],true))exit(77);
+          $n=0;
+          function stockNow():int {
+              if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
+              $p=wc_get_product(70538);
+              if(!$p||$p->get_sku()!=='QC-12IU36A'||!$p->managing_stock())throw new RuntimeException('fixture_stock');
+              return (int)$p->get_stock_quantity();
+          }
+          function syntheticOrder(string $op,string $owner):WC_Order {
+              $ids=qa_indexed_ids($op);
+              if(count($ids)!==1)throw new RuntimeException('fixture_identity');
+              if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
+              $o=wc_get_order($ids[0]);
+              if(!$o instanceof WC_Order||$o->get_created_via()!=='sangit-combo-native-qa'||$o->get_meta('_sangit_combo_qa_operation',true)!==$op||$o->get_meta('_sangit_combo_qa_owner',true)!==$owner)throw new RuntimeException('fixture_identity');
+              return $o;
+          }
+          ck('initial fixture stock five',stockNow()===5);
+          [$raw,$stored,$intent,$op]=$make();$before=$port->creates;
+          add_filter('woocommerce_can_reduce_order_stock','__return_false',PHP_INT_MAX);
+          try{$x=$coordinator->submit($raw,$stored,$snap,$now);}finally{remove_filter('woocommerce_can_reduce_order_stock','__return_false',PHP_INT_MAX);}
+          $o=syntheticOrder($op,$owner);$items=array_values($o->get_items('line_item'));
+          ck('status on-hold but stock untouched',$o->has_status('on-hold')&&stockNow()===5);
+          ck('reduction marker absent',count($items)===1&&$items[0]->get_meta('_reduced_stock',true)==='');
+          $state=$ledger->lookup($intent)['state']??'missing';
+          $y=$coordinator->submit($raw,$stored,$snap,$now);
+          echo 'STOCK PROOF OBSERVATION profile='.$profile.' mode='.$mode.' state='.$x['state'].' replay='.$y['state'].' ledger='.$state.' flag='.($o->get_data_store()->get_stock_reduced($o->get_id())?'yes':'no').PHP_EOL;
+          if($profile==='baseline'){
+              ck('baseline reproduces false completion',$x['state']==='VERIFIED_OFFLINE'&&$state==='COMPLETED'&&$y['state']==='REPLAY_VERIFIED_OFFLINE');
+          }else{
+              ck('missing stock proof blocks completion',$x['state']==='RECONCILE_ONLY'&&$state==='UNCERTAIN'&&$x['payment_authorized']===false);
+              ck('missing proof replay blocked',$y['state']==='RECONCILE_ONLY'&&$y['payment_authorized']===false);
+          }
+          ck('exactly one create even when stock proof absent',$port->creates===$before+1);
+          $clean($o->get_id());ck('synthetic cleanup stock unchanged',stockNow()===5&&count(wc_get_orders(['limit'=>1,'return'=>'ids']))===0);
+          if($profile==='guard'){
+              // Native successful path must retain compatibility.
+              [$raw,$stored,$intent,$op]=$make();$before=$port->creates;
+              $x=$coordinator->submit($raw,$stored,$snap,$now);
+              $o=syntheticOrder($op,$owner);$items=array_values($o->get_items('line_item'));
+              ck('valid proof permits scoped offline verification',$x['state']==='VERIFIED_OFFLINE'&&$ledger->lookup($intent)['state']==='COMPLETED'&&$x['payment_authorized']===false);
+              ck('one native stock decrement',stockNow()===4&&count($items)===1&&(int)$items[0]->get_meta('_reduced_stock',true)===1&&$o->get_data_store()->get_stock_reduced($o->get_id())===true);
+              ck('verified replay no additional decrement',$coordinator->submit($raw,$stored,$snap,$now)['state']==='REPLAY_VERIFIED_OFFLINE'&&$port->creates===$before+1&&stockNow()===4);
+              // Deliberate fixture-only corruption: completed ledger must not bypass fresh stock proof.
+              $i=$items[0];$marker=$i->get_meta('_reduced_stock',true);$i->delete_meta_data('_reduced_stock');$i->save();
+              if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
+              ck('completed ledger missing marker denies replay',$coordinator->submit($raw,$stored,$snap,$now)['state']==='RECONCILE_ONLY'&&$port->creates===$before+1&&stockNow()===4);
+              // Restore exactly the fixture marker removed above solely to permit normal fixture cleanup.
+              // This is not a reconciliation or compensation policy for an uncertain production order.
+              $o=syntheticOrder($op,$owner);$items=array_values($o->get_items('line_item'));$items[0]->add_meta_data('_reduced_stock',$marker,true);$items[0]->save();
+              $clean($o->get_id());ck('verified cleanup restores known fixture stock',stockNow()===5&&count(wc_get_orders(['limit'=>1,'return'=>'ids']))===0);
+              [$raw,$stored,$intent,$op]=$make();$before=$port->creates;
+              update_option('woocommerce_manage_stock','no');
+              try{$x=$coordinator->submit($raw,$stored,$snap,$now);}
+              finally{update_option('woocommerce_manage_stock','yes');}
+              ck('unmanaged global stock fails before reservation',$x['state']==='PRECHECK_DENIED'&&$port->creates===$before&&$ledger->lookup($intent)['decision']==='NOT_FOUND');
+              ck('unmanaged test made no order or stock change',stockNow()===5&&count(wc_get_orders(['limit'=>1,'return'=>'ids']))===0);
+          }
+          echo "NATIVE STOCK PROOF $mode $profile $n PASS / 0 FAIL (synthetic only; no payment)\n";
+          PHP
+          php8.3 -l "$qa/r5/qa/test-stock-proof.php"
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            php8.3 "$qa/r5/qa/test-stock-proof.php" "$mode" baseline | tee "$qa/stock-baseline-$mode.txt"
+            grep -Fx "NATIVE STOCK PROOF $mode baseline 6 PASS / 0 FAIL (synthetic only; no payment)" "$qa/stock-baseline-$mode.txt"
+          done
+          cp -a "$qa/r5" "$qa/r7"
+          python3 - "$qa/r7/qa/woo-port.php" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]);s=p.read_text()
+          a="if(!$p||!isset($expected[$p->get_id()])"
+          b="if(!$p||get_option('woocommerce_manage_stock')!=='yes'||!$p->managing_stock()||$p->get_stock_quantity()===null||!isset($expected[$p->get_id()])"
+          assert s.count(a)==1;s=s.replace(a,b)
+          a="$i=$items[0];if($i->get_product_id()!==$r['selection']['product_id']"
+          b=r"""$i=$items[0];
+                  // Require positive durable WC stock evidence before declaring a payable status verified.
+                  // A marker alone is not proof of physical inventory or all third-party side effects.
+                  if(in_array($r['status'],['on-hold','processing'],true)){
+                      $p=$i->get_product();$marker=$i->get_meta('_reduced_stock',true);
+                      if(get_option('woocommerce_manage_stock')!=='yes'||!$p||!$p->managing_stock()||$p->get_stock_quantity()===null||$o->get_data_store()->get_stock_reduced($id)!==true)return null;
+                      if($marker===''||self::money($marker)!==$r['selection']['qty'])return null;
+                  }
+                  if($i->get_product_id()!==$r['selection']['product_id']"""
+          assert s.count(a)==1;p.write_text(s.replace(a,b))
+          PY
+          php8.3 -l "$qa/r7/qa/woo-port.php"
+          sha256sum "$qa/r7/qa/woo-port.php"
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            php8.3 "$qa/r7/qa/test-stock-proof.php" "$mode" guard | tee "$qa/stock-guard-$mode.txt"
+            grep -Fx "NATIVE STOCK PROOF $mode guard 14 PASS / 0 FAIL (synthetic only; no payment)" "$qa/stock-guard-$mode.txt"
+            php8.3 "$qa/r7/qa/test-indexed.php" "$mode" | tee "$qa/r7-regression-$mode.txt"
+            grep -Fx "NATIVE R5 $mode 25 PASS / 0 FAIL (indexed lookup and after-save interruption; not DB disconnect)" "$qa/r7-regression-$mode.txt"
+          done
+          echo 'STOCK PROOF SCOPED QA PASS / NO DEPLOY'
+          echo "7a8ec8488a4b6a13808ccebd12f39e8b9979f128154d650885d07ef7c3aacfe5  $qa/r7/qa/woo-port.php" | sha256sum -c -
+          # R6: native order-header INSERT acknowledgement loss, disposable DB per job.
+          [[ "$FAULT_MODE" == legacy || "$FAULT_MODE" == hpos ]] || exit 77
+          [[ "$FAULT_REPORT" == off || "$FAULT_REPORT" == strict ]] || exit 77
+          QA_ORDER_MODE="$FAULT_MODE" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+          cat > "$qa/insert-proxy.py" <<'PY'
+          import os,sys,socket,select,threading,re
+          from pathlib import Path
+          assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted" and os.getenv("GITHUB_REF")=="refs/heads/qa/combo-wp-preview-native-20261204"
+          mode,stage,work=sys.argv[1:]
+          assert mode in ("legacy","hpos") and stage in ("marker","flag")
+          work=Path(work).resolve()
+          assert work.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
+          front="/var/run/mysqld/mysqld.sock"
+          back="/var/run/mysqld/sangit-native-backend.sock"
+          target=re.compile(rb"^\s*(UPDATE\s+|INSERT\s+INTO\s+)\x60?qa_combo_(woocommerce_order_itemmeta|postmeta|wc_order_operational_data)\x60?\s",re.I)
+          def matches(m,p):
+              verb=m.group(1).strip().upper()
+              table=m.group(2).lower()
+              if stage=="marker":return table==b"woocommerce_order_itemmeta" and b"'_reduced_stock'" in p
+              if mode=="legacy":return table==b"postmeta" and b"'_order_stock_reduced'" in p and b"'yes'" in p
+              # Operational data upsert may include an initial flag=0; only target a transition to 1.
+              if table!=b"wc_order_operational_data":return False
+              if verb==b"UPDATE":return re.search(rb"\x60?order_stock_reduced\x60?\s*=\s*'?1'?(?:\s|,|$)",p,re.I) is not None
+              fields=re.search(rb"\(([^()]*)\)\s*VALUES\s*\(([^()]*)\)",p,re.I|re.S)
+              if not fields:return False
+              cols=[c.strip().strip(b"\x60").lower() for c in fields.group(1).split(b",")]
+              vals=[v.strip().strip(b"'") for v in fields.group(2).split(b",")]
+              return len(cols)==len(vals) and b"order_stock_reduced" in cols and vals[cols.index(b"order_stock_reduced")]==b"1"
+          lock=threading.Lock(); hits=0
+          def exact(s,n):
+              data=b""
+              while len(data)<n:
+                  part=s.recv(n-len(data))
+                  if not part: raise EOFError()
+                  data+=part
+              return data
+          def packet(s):
+              h=exact(s,4); n=int.from_bytes(h[:3],"little")
+              if n>1048576: raise ValueError("packet limit")
+              return h,exact(s,n)
+          def handle(c):
+              global hits
+              try:
+                  with c, socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as d:
+                      d.connect(back);c.settimeout(15);d.settimeout(15)
+                      while True:
+                          rr,_,_=select.select([c,d],[],[],30)
+                          if not rr:return
+                          for source in rr:
+                              h,p=packet(source)
+                              m=target.match(p[1:]) if source is c and h[3]==0 and p[:1]==b"\x03" and (work/"arm").exists() else None
+                              if m and matches(m,p):
+                                  with lock:
+                                      hits+=1; number=hits
+                                      (work/"hits").write_text(str(hits))
+                                  if number==1:
+                                      d.sendall(h+p)
+                                      rh,rp=packet(d)
+                                      if rh[3]!=1 or rp[:1]!=b"\x00":
+                                          (work/"fault-error").write_text("target did not return OK")
+                                          c.sendall(rh+rp);return
+                                      (work/"ack-withheld").write_text("server OK withheld")
+                                      (work/"statement-kind").write_text(m.group(1).strip().decode("ascii").upper())
+                                      c.shutdown(socket.SHUT_RDWR);return
+                              (d if source is c else c).sendall(h+p)
+              except (EOFError,ConnectionError,TimeoutError,OSError):pass
+              except Exception as e:
+                  (work/"fault-error").write_text(type(e).__name__)
+          with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+              listener.bind(front);os.chmod(front,0o777);listener.listen(32)
+              (work/"ready").touch()
+              while True:
+                  c,_=listener.accept();threading.Thread(target=handle,args=(c,),daemon=True).start()
+          PY
+          mkdir "$qa/proxy"
+          [[ -S /var/run/mysqld/mysqld.sock && ! -e /var/run/mysqld/sangit-native-backend.sock ]] || exit 77
+          sudo mv /var/run/mysqld/mysqld.sock /var/run/mysqld/sangit-native-backend.sock
+          proxy=''
+          trap 'if [[ -n "$proxy" ]]; then kill "$proxy" 2>/dev/null || true; wait "$proxy" 2>/dev/null || true; fi; sudo rm -f /var/run/mysqld/mysqld.sock; docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -f /var/run/mysqld/sangit-native-backend.sock; rm -rf -- "$qa"' EXIT
+          python3 "$qa/insert-proxy.py" "$FAULT_MODE" "$FAULT_STAGE" "$qa/proxy" > "$qa/proxy.log" 2>&1 &
+          proxy=$!
+          for i in {1..100}; do [[ ! -f "$qa/proxy/ready" ]] || break; sleep 0.05; done
+          [[ -f "$qa/proxy/ready" ]] || { cat "$qa/proxy.log"; exit 1; }
+          python3 - "$qa/r7/qa" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]);s=(p/'test-native-adapter.php').read_text()
+          anchor="[$raw,$stored,$intent,$op]=$make();ck('fresh lookup empty',"
+          assert s.count(anchor)==1
+          (p/'test-statement-fault.php').write_text(s[:s.index(anchor)])
+          PY
+          cat >> "$qa/r7/qa/test-statement-fault.php" <<'PHP'
+          $control=realpath((string)getenv('QA_PROXY_DIR'));
+          if(!$control||!str_starts_with($control,$tmp.'/')||!is_file($control.'/ready'))exit(77);
+          [$raw,$stored,$intent,$op]=$make();$before=$port->creates;
+          ck('fresh ledger and operation',$ledger->lookup($intent)['decision']==='NOT_FOUND'&&$adapter->findAll($owner,$op)===[]);
+          $report=getenv('FAULT_REPORT');
+          if(!in_array($report,['off','strict'],true))exit(77);
+          mysqli_report($report==='strict'?(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT):MYSQLI_REPORT_OFF);
+          $originalReport=(new mysqli_driver())->report_mode;
+          touch($control.'/arm');
+          try{$result=$coordinator->submit($raw,$stored,$snap,$now);$replay=$coordinator->submit($raw,$stored,$snap,$now);}
+          finally{unlink($control.'/arm');}
+          $restored=(new mysqli_driver())->report_mode===$originalReport;
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          $reader=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,'/var/run/mysqld/sangit-native-backend.sock');
+          if($reader->query('SELECT DATABASE()')->fetch_row()[0]!==DB_NAME||!str_starts_with($reader->server_info,'10.6.28-MariaDB'))exit(77);
+          $sql=$mode==='legacy'?"SELECT COUNT(*) FROM qa_combo_posts WHERE post_type='shop_order'":"SELECT COUNT(*) FROM qa_combo_wc_orders WHERE type='shop_order'";
+          $count=(int)$reader->query($sql)->fetch_row()[0];
+          $state=$ledger->lookup($intent)['state']??'missing';
+          $hits=(int)@file_get_contents($control.'/hits');
+          echo 'STATEMENT OBSERVATION mode='.$mode.' stage='.getenv('FAULT_STAGE').' report='.$report.' state='.($result['state']??'missing').' replay='.($replay['state']??'missing').' ledger='.$state.' write_attempts='.$hits.' order_headers='.$count.' port_creates='.($port->creates-$before).PHP_EOL;
+          mysqli_report(MYSQLI_REPORT_OFF);
+          $GLOBALS['wpdb']=new wpdb(DB_USER,DB_PASSWORD,DB_NAME,DB_HOST);$GLOBALS['wpdb']->set_prefix('qa_combo_');
+          ck('server acknowledged targeted Woo UPDATE/upsert and reply withheld',is_file($control.'/ack-withheld')&&!is_file($control.'/fault-error'));
+          ck('no automatic SQL replay',$hits===1);
+          ck('caller mysqli mode restored',$restored);
+          ck('exactly one durable order header',$count===1);
+          $stage=getenv('FAULT_STAGE');if(!in_array($stage,['marker','flag'],true))exit(77);
+          $orderTable=$mode==='legacy'?'qa_combo_posts':'qa_combo_wc_orders';
+          $statusColumn=$mode==='legacy'?'post_status':'status';
+          $typeColumn=$mode==='legacy'?'post_type':'type';
+          $header=$reader->query("SELECT id,$statusColumn AS status FROM $orderTable WHERE $typeColumn='shop_order'")->fetch_assoc();
+          $id=(int)($header['id']??0);
+          ck('durable status on hold',$id>0&&$header['status']==='wc-on-hold');
+          $stockRows=$reader->query("SELECT meta_value FROM qa_combo_postmeta WHERE post_id=70538 AND meta_key='_stock'")->fetch_all(MYSQLI_ASSOC);
+          ck('durable stock decremented once',count($stockRows)===1&&(float)$stockRows[0]['meta_value']===4.0);
+          $reduced=$reader->query("SELECT m.meta_value FROM qa_combo_woocommerce_order_itemmeta m JOIN qa_combo_woocommerce_order_items i ON i.order_item_id=m.order_item_id WHERE i.order_id=$id AND i.order_item_type='line_item' AND m.meta_key='_reduced_stock'")->fetch_all(MYSQLI_ASSOC);
+          ck('exact durable item reduction marker',count($reduced)===1&&(float)$reduced[0]['meta_value']===1.0);
+          $flagSql=$mode==='legacy'?"SELECT meta_value FROM qa_combo_postmeta WHERE post_id=$id AND meta_key='_order_stock_reduced'":"SELECT order_stock_reduced AS meta_value FROM qa_combo_wc_order_operational_data WHERE order_id=$id";
+          $flags=$reader->query($flagSql)->fetch_all(MYSQLI_ASSOC);
+          if(count($flags)>1)throw new RuntimeException('duplicate flag');
+          $flag=in_array((string)($flags[0]['meta_value']??''),['1','yes'],true);
+          ck('durable flag matches intercepted boundary',$flag===($stage==='flag'));
+          echo "STOCK PROOF FAULT EVIDENCE stage=$stage stock=4 marker=1 flag=".($flag?'yes':'no').PHP_EOL;
+          // Fixture identity only, no customer data or credentials. Reader derives indexed ledger keys.
+          $ident=array_intersect_key($intent,array_flip(['owner','request_id','token_hash','binding']));
+          file_put_contents($control.'/observer-input.json',json_encode(['identity'=>$ident,'operation'=>$op,'mode'=>$mode],JSON_THROW_ON_ERROR),LOCK_EX);
+          chmod($control.'/observer-input.json',0600);
+          ck('interrupted operation no payment authorization',$result['state']==='RECONCILE_ONLY'&&$result['payment_authorized']===false);
+          ck('durable uncertainty',$state==='UNCERTAIN');
+          ck('retry never creates additional order',$replay['state']==='RECONCILE_ONLY'&&$port->creates===$before+1);
+          echo "NATIVE STOCK MARKER FLAG FAULT $mode $stage $n PASS / 0 FAIL (target reduction proof ack loss; disposable database destroyed)\n";
+          PHP
+          export QA_PROXY_DIR="$qa/proxy"
+          php8.3 -l "$qa/r7/qa/test-statement-fault.php"
+          python3 -m py_compile "$qa/insert-proxy.py"
+          php8.3 "$qa/r7/qa/test-statement-fault.php" "$FAULT_MODE" | tee "$qa/statement-results.txt"
+          grep -Fx "NATIVE STOCK MARKER FLAG FAULT $FAULT_MODE $FAULT_STAGE 12 PASS / 0 FAIL (target reduction proof ack loss; disposable database destroyed)" "$qa/statement-results.txt"
+          echo 'STOCK MARKER FLAG FAULT SCOPED PASS / NO DEPLOY'
+          # Independent PHP readers of the same disposable fixture. No WordPress bootstrap or write operations.
+          cat > "$qa/observe.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-wp-preview-native-20261204')exit(77);
+          $dir=realpath((string)getenv('QA_PROXY_DIR'));$tmp=realpath((string)getenv('RUNNER_TEMP'));
+          if(!$dir||!$tmp||!str_starts_with($dir,$tmp.'/')||!is_file($dir.'/ack-withheld')||is_file($dir.'/arm'))exit(77);
+          $x=json_decode(file_get_contents($dir.'/observer-input.json'),true,8,JSON_THROW_ON_ERROR);
+          $identity=$x['identity'];$mode=$x['mode'];$op=$x['operation'];
+          if(!in_array($mode,['legacy','hpos'],true)||$mode!==getenv('FAULT_MODE'))exit(77);
+          foreach(['owner'=>64,'request_id'=>32,'token_hash'=>64,'binding'=>64] as $k=>$len){if(!is_string($identity[$k]??null)||strlen($identity[$k])!==$len||!ctype_xdigit($identity[$k]))exit(77);}
+          if($op!==hash('sha256',implode('|',[$identity['owner'],$identity['request_id'],$identity['token_hash'],$identity['binding']])))exit(77);
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          // Exactly the existing disposable QA database; not a production connector.
+          $d=new mysqli('localhost','sangit_combo_qa','disposable-combo-qa-only','sangit_combo_qa',0,'/var/run/mysqld/sangit-native-backend.sock');
+          if(!str_starts_with($d->server_info,'10.6.28-MariaDB')||$d->query('SELECT DATABASE()')->fetch_row()[0]!=='sangit_combo_qa')exit(77);
+          function rows(mysqli $d,string $sql,string $types='',array $args=[]):array{
+              $st=$d->prepare($sql);
+              try{if($types!=='')$st->bind_param($types,...$args);$st->execute();$r=$st->get_result()->fetch_all(MYSQLI_ASSOC);if(count($r)>3)throw new RuntimeException('bound');return $r;}finally{$st->close();}
+          }
+          $d->query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+          $d->begin_transaction(MYSQLI_TRANS_START_READ_ONLY|MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT);
+          try{
+              $rkey='sangit_combo_r1_r_'.hash('sha256',$identity['owner'].'|'.$identity['request_id']);
+              $tkey='sangit_combo_r1_t_'.$identity['token_hash'];
+              $pair=rows($d,'SELECT option_name,option_value FROM qa_combo_options WHERE option_name IN (?,?) ORDER BY option_name LIMIT 3','ss',[$rkey,$tkey]);
+              if(count($pair)!==2||$pair[0]['option_value']!==$pair[1]['option_value'])throw new RuntimeException('ledger_pair');
+              $ledger=json_decode($pair[0]['option_value'],true,8,JSON_THROW_ON_ERROR);
+              foreach($identity as $k=>$v)if(($ledger[$k]??null)!==$v)throw new RuntimeException('ledger_identity');
+              if(($ledger['state']??null)!=='UNCERTAIN'||($ledger['order_id']??null)!==0)throw new RuntimeException('ledger_state');
+              $meta=$mode==='legacy'?'qa_combo_postmeta':'qa_combo_wc_orders_meta';$col=$mode==='legacy'?'post_id':'order_id';
+              $marker='_sangit_combo_qa_op_'.substr($op,0,30);
+              $matches=rows($d,"SELECT $col AS id,meta_value FROM $meta WHERE meta_key=? LIMIT 3",'s',[$marker]);
+              if(count($matches)!==1||$matches[0]['meta_value']!==$op)throw new RuntimeException('marker_identity');
+              $id=(int)$matches[0]['id'];if($id<1)throw new RuntimeException('order_id');
+              $headers=$mode==='legacy'?rows($d,"SELECT ID AS id,post_status AS status FROM qa_combo_posts WHERE post_type='shop_order' LIMIT 3"):rows($d,"SELECT id,status FROM qa_combo_wc_orders WHERE type='shop_order' LIMIT 3");
+              if(count($headers)!==1||(int)$headers[0]['id']!==$id)throw new RuntimeException('unattributed_or_multiple_headers');
+              foreach(['operation'=>$op,'owner'=>$identity['owner'],'binding'=>$identity['binding']] as $k=>$v){
+                  $m=rows($d,"SELECT meta_value FROM $meta WHERE $col=? AND meta_key=? LIMIT 3",'is',[$id,'_sangit_combo_qa_'.$k]);
+                  if(count($m)!==1||$m[0]['meta_value']!==$v)throw new RuntimeException('identity_meta');
+              }
+              $stock=rows($d,"SELECT meta_value FROM qa_combo_postmeta WHERE post_id=70538 AND meta_key='_stock' LIMIT 3");
+              $item=rows($d,"SELECT i.order_item_id,m.meta_value FROM qa_combo_woocommerce_order_items i JOIN qa_combo_woocommerce_order_itemmeta m ON i.order_item_id=m.order_item_id WHERE i.order_id=? AND i.order_item_type='line_item' AND m.meta_key='_reduced_stock' LIMIT 3",'i',[$id]);
+              $flag=$mode==='legacy'?rows($d,"SELECT meta_value FROM qa_combo_postmeta WHERE post_id=? AND meta_key='_order_stock_reduced' LIMIT 3",'i',[$id]):rows($d,"SELECT order_stock_reduced AS meta_value FROM qa_combo_wc_order_operational_data WHERE order_id=? LIMIT 3",'i',[$id]);
+              if(count($stock)!==1||count($item)!==1||count($flag)>1)throw new RuntimeException('stock_evidence');
+              $product=rows($d,"SELECT meta_value FROM qa_combo_woocommerce_order_itemmeta WHERE order_item_id=? AND meta_key='_product_id' LIMIT 3",'i',[(int)$item[0]['order_item_id']]);
+              $qty=rows($d,"SELECT meta_value FROM qa_combo_woocommerce_order_itemmeta WHERE order_item_id=? AND meta_key='_qty' LIMIT 3",'i',[(int)$item[0]['order_item_id']]);
+              if(count($product)!==1||(int)$product[0]['meta_value']!==70538||count($qty)!==1||(float)$qty[0]['meta_value']!==1.0)throw new RuntimeException('line_identity');
+              $e=['operation'=>$op,'ledger_state'=>$ledger['state'],'ledger_hash'=>hash('sha256',$pair[0]['option_value']),'order_id'=>$id,'status'=>$headers[0]['status'],'product_id'=>70538,'stock'=>(float)$stock[0]['meta_value'],'marker_qty'=>(float)$item[0]['meta_value'],'flag'=>in_array((string)($flag[0]['meta_value']??''),['1','yes'],true)];
+              echo json_encode(['pid'=>getmypid(),'connection'=>$d->thread_id,'observed_at'=>time(),'evidence'=>$e],JSON_THROW_ON_ERROR);
+          }finally{$d->rollback();$d->close();}
+          PHP
+          php8.3 -l "$qa/observe.php"
+          php8.3 "$qa/observe.php" > "$qa/evidence-a.json"
+          php8.3 "$qa/observe.php" > "$qa/evidence-b.json"
+          python3 - "$qa" "$FAULT_STAGE" <<'PY'
+          from pathlib import Path
+          import json,sys,time
+          p=Path(sys.argv[1]);stage=sys.argv[2]
+          a=json.loads((p/"evidence-a.json").read_text());b=json.loads((p/"evidence-b.json").read_text())
+          n=0
+          def ck(label,ok):
+              global n
+              assert ok,label
+              n+=1
+              print("PASS "+label,flush=True)
+          ck("independent PHP process",a["pid"]!=b["pid"])
+          ck("independent MariaDB connection",a["connection"]!=b["connection"])
+          ck("fresh bounded observations",0<=b["observed_at"]-a["observed_at"]<=5 and 0<=int(time.time())-a["observed_at"]<=15)
+          ck("stable exact evidence",a["evidence"]==b["evidence"])
+          e=a["evidence"]
+          ck("exact operation ledger UNCERTAIN",e["ledger_state"]=="UNCERTAIN" and len(e["ledger_hash"])==64)
+          ck("one attributed fixture order on-hold",e["order_id"]>0 and e["status"]=="wc-on-hold" and e["product_id"]==70538)
+          ck("stock marker flag agree with boundary",e["stock"]==4 and e["marker_qty"]==1 and e["flag"]==(stage=="flag"))
+          # Evidence collection is not checkout verification. No payment, compensation or transition.
+          print(f"INDEPENDENT NATIVE EVIDENCE {n} PASS / 0 FAIL (read-only fixture; no attribution or authorization)")
+          PY
+          
