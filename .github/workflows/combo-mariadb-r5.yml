@@ -284,6 +284,15 @@ jobs:
               f=p/path;s=f.read_text();assert s.count(a)==1,(path,a)
               f.write_text(s.replace(a,b))
           replace('woo-port.php',"$o->add_meta_data(self::META.'operation',$op,true);","$o->add_meta_data(self::META.'operation',$op,true);\n        $o->add_meta_data('_sangit_combo_qa_op_'.$op,'1',true);")
+          # WC 11.3.1 save() swallows Exception; fixture-only subtype propagates it.
+          replace('woo-port.php','final class WooPort {',r"""final class StrictQaOrder extends \WC_Order {
+              protected function handle_exception($e,$message='Error') {
+                  throw $e;
+              }
+          }
+          final class WooPort {""")
+          replace('woo-port.php',r'$o=new \WC_Order();','$o=new StrictQaOrder();')
+          replace('woo-port.php',"$o->update_status('on-hold','Synthetic native QA, unpaid');return $id;",r"if($o->update_status('on-hold','Synthetic native QA, unpaid')!==true)throw new \RuntimeException('status_save_unknown');return $id;")
           replace('read-order-worker.php',"""    // Scan only the bounded EMPTY-store fixture. Never use this scan as production lookup.
               $ids=wc_get_orders(['limit'=>33,'return'=>'ids','type'=>'shop_order','status'=>array_keys(wc_get_order_statuses())]);
               if(!is_array($ids)||count($ids)>32)throw new RuntimeException('scan_incomplete');""","""    require_once __DIR__.'/indexed-locator.php';
@@ -359,6 +368,7 @@ jobs:
           add_action('woocommerce_after_order_object_save',$hook,PHP_INT_MAX,1);
           try{$result=$coordinator->submit($raw,$stored,$snap,$now);}finally{remove_action('woocommerce_after_order_object_save',$hook,PHP_INT_MAX);}
           ck('real Woo save hook interrupted',$fired&&$savedId>0&&$port->creates===$before+1);
+          echo 'INTERRUPTED CHECKOUT STATE '.($result['state']??'missing').PHP_EOL;
           ck('interrupted checkout no authorization',$result['state']==='RECONCILE_ONLY'&&$result['payment_authorized']===false);
           ck('interrupted ledger uncertain',$ledger->lookup($intent)['state']==='UNCERTAIN');
           ck('independent indexed marker after interrupted save',qa_indexed_ids($op)===[$savedId]);
