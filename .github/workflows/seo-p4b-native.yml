@@ -81,6 +81,9 @@ jobs:
           1feb8eb069c2149e248688d94d76f2c34efbbd06da4d089adec9665b7c5c2cdd  p4e-review-queue.php
           d044bacff676a8073299a9fcd515a78b6c7cd141dacc5dc7c86a7027735c8a06  p4f-review-presentation.php
           EOF
-          php test-p4-integrated-native.php "$RUNNER_TEMP/wordpress"
+          php -l p4h-read-only-entry.php
+          php -l test-p4h-native.php
+          php test-p4h-native.php "$RUNNER_TEMP/wordpress"
+          sha256sum p4h-read-only-entry.php test-p4h-native.php
           sha256sum test-p4-integrated-native.php
           sha256sum p4b-title-inventory.php test-p4b-native.php
