@@ -58,7 +58,7 @@ jobs:
           P5C_PID=$!
           trap 'kill "$P5C_PID" 2>/dev/null || true' EXIT
           for i in $(seq 1 20); do
-            if curl --fail --silent --max-time 2 http://127.0.0.1:8766/ > "$RUNNER_TEMP/p5c-health"; then break; fi
+            if curl --fail --silent --max-time 2 http://127.0.0.1:8766/health.txt > "$RUNNER_TEMP/p5c-health"; then break; fi
             sleep 1
           done
           grep -Fx 'P5C QA public health' "$RUNNER_TEMP/p5c-health"
@@ -67,6 +67,10 @@ jobs:
             status=$(curl --noproxy '*' --silent --show-error --max-time 3 --output "$RUNNER_TEMP/p5c-probe" --write-out '%{http_code}' "http://127.0.0.1:8766$path")
             bytes=$(wc -c < "$RUNNER_TEMP/p5c-probe")
             echo "P5C HTTP path=$path status=$status bytes=$bytes"
+            if cmp -s "$RUNNER_TEMP/p5c-health" "$RUNNER_TEMP/p5c-probe"; then
+              echo 'P5C FAIL: unexpected health fallback'
+              exit 1
+            fi
             if grep -qF 'sangit-p3-claim-observations/1' "$RUNNER_TEMP/p5c-probe"; then
               echo 'P5C FAIL: archive marker exposed'
               exit 1
