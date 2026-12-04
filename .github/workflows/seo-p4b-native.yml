@@ -84,6 +84,19 @@ jobs:
           php -l p4h-read-only-entry.php
           php -l test-p4h-native.php
           php test-p4h-native.php "$RUNNER_TEMP/wordpress"
+          sha256sum -c <<'EOF'
+          8ba23938b173a764dcc6f6c83f83b7bf2eb6dfcc155aa3dc5b86cb1b141b064f  p4h-read-only-entry.php
+          949c8ed1e5993868493a4bb42cafc5ff4057c1f2f10e06371f632bd645a6100a  p4i-admin-preview.php
+          d3b0a7b4fbd4d60de9ec99edc7ef109467b8df0b548675a33c85ce74e77417b6  p5a-claim-source.php
+          9d8e1d5148e027ec60c156fc1532dd3daa7142ebd5e33ca1e7f5d56b3ced7d0c  p5c-private-claim-store.php
+          2478d04e43fb730bb5a3226a8093d02f8c8a520b0158bf96e283f9c534a89ba2  claim-observed.json
+          EOF
+          php -l p5e-entry-candidate.php
+          php -l p5e-claim-review.php
+          php -l test-p5e-native.php
+          P5E_DIR=$(mktemp -d /tmp/p5e-XXXXXXXX)
+          php test-p5e-native.php "$RUNNER_TEMP/wordpress" "$P5E_DIR"
+          sha256sum p5e-entry-candidate.php p5e-claim-review.php test-p5e-native.php
           sha256sum p4h-read-only-entry.php test-p4h-native.php
           sha256sum test-p4-integrated-native.php
           sha256sum p4b-title-inventory.php test-p4b-native.php
