@@ -72,5 +72,15 @@ jobs:
           EOF
           php -l p4b-title-inventory.php
           php -l test-p4b-native.php
-          php test-p4b-native.php "$RUNNER_TEMP/wordpress"
+          php -l test-p4-integrated-native.php
+          sha256sum -c <<'EOF'
+          b4b002c4220dd984bc7a7d36b974e71777eb84615853921b7bb2ede160eccbb8  p4a-evidence-review.php
+          80aab1f5c023d1bbc3fca90ac99092dca5138bc31f2e46142d8d054e74be41ba  p4b-title-inventory.php
+          bfc65d2cc03b33fa5f30a07d3cf998145fa882af2a36ebab6ab8302924a8f8a5  p4c-gsc-observation.php
+          5b779d1117bb0acfc4a7b3a1e684e6a55adbbead5a26b6fb8c6465899026df6d  p4d-claim-observation.php
+          1feb8eb069c2149e248688d94d76f2c34efbbd06da4d089adec9665b7c5c2cdd  p4e-review-queue.php
+          d044bacff676a8073299a9fcd515a78b6c7cd141dacc5dc7c86a7027735c8a06  p4f-review-presentation.php
+          EOF
+          php test-p4-integrated-native.php "$RUNNER_TEMP/wordpress"
+          sha256sum test-p4-integrated-native.php
           sha256sum p4b-title-inventory.php test-p4b-native.php
