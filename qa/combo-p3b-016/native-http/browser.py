@@ -40,7 +40,11 @@ with sync_playwright() as p:
    with pg.expect_response(lambda r:r.request.method=='POST' and urlsplit(r.url).path=='/wp-login.php',timeout=20000) as logged:
     pg.locator('#wp-submit').click()
    assert logged.value.status in (302,303),'fixture login not accepted'
-   pg.wait_for_url(lambda u:u.startswith(BASE+'/wp-admin/'),wait_until='domcontentloaded',timeout=20000)
+   if user=='qa_admin':
+    pg.wait_for_url(lambda u:u.startswith(BASE+'/wp-admin/'),wait_until='domcontentloaded',timeout=20000)
+   else:
+    # WooCommerce deliberately redirects subscribers away from wp-admin.
+    pg.wait_for_url(lambda u:u.startswith(BASE+'/') and urlsplit(u).path!='/wp-login.php' and not urlsplit(u).path.startswith('/wp-admin/'),wait_until='domcontentloaded',timeout=20000)
    assert any(x['name'].startswith('wordpress_logged_in_') for x in c.cookies(BASE)),'fixture login cookie absent'
   return c,pg
  admin,pg=session('qa_admin','qa-disposable-password')
