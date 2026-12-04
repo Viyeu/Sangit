@@ -1,0 +1,240 @@
+name: SangIT R10 reservation lost acknowledgement and expiry QA
+on:
+  push:
+    branches: ['qa/combo-wp-preview-native-20261204']
+    paths: ['.github/workflows/combo-r10-reservation-ack.yml']
+permissions:
+  contents: read
+jobs:
+  native-maria-woo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [legacy, hpos]
+    env:
+      FAULT_MODE: ${{ matrix.mode }}
+      FAULT_STAGE: reservation
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: MariaDB exact fixture replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP ]] || exit 77
+          repo=$PWD
+          profile="$repo/qa/combo-p3b-016"
+          [[ $(git hash-object "$profile/run-p3b.sh") == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-apcu
+          qa=$(mktemp -d "$RUNNER_TEMP/combo-maria-wc.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          # Fresh WordPress/Woo, never a copy of a live database or wp-config.
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://wordpress.org/latest.tar.gz -o "$qa/wp.tar.gz"
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$qa/woo.zip"
+          (cd "$qa"; sha256sum -c <<'SUM'
+          053857d980eaee8702c617c685948becb9be2523ba0dcbc98e4dbb2300367c79  wp.tar.gz
+          1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  woo.zip
+          SUM
+          )
+          tar -xzf "$qa/wp.tar.gz" -C "$qa"
+          unzip -q "$qa/woo.zip" -d "$qa/wordpress/wp-content/plugins"
+          export QA_WP_ROOT="$qa/wordpress" WP_ENVIRONMENT_TYPE=local
+          # Fresh MariaDB container only; exact socket expected by the already-tested fixture.
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          sudo systemctl stop mysql.service
+          [[ ! -S /var/run/mysqld/mysqld.sock ]] || exit 77
+          sudo install -d -m 0777 /var/run/mysqld
+          image='mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760'
+          container=sangit-combo-maria-qa
+          ! docker inspect "$container" >/dev/null 2>&1 || exit 77
+          docker run -d --name "$container" --network none -e MARIADB_ROOT_PASSWORD=synthetic-fixture-only -v /var/run/mysqld:/var/run/mysqld "$image"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$qa"' EXIT
+          socket=/var/run/mysqld/mysqld.sock
+          db=(docker exec -i -e MYSQL_PWD=synthetic-fixture-only "$container" mariadb -uroot --protocol=socket --socket="$socket")
+          ready=0
+          for i in {1..60}; do
+            # Wait until the temporary initialization server is stopped and PID1 is the final server.
+            if docker exec "$container" sh -c '[ "$(cat /proc/1/comm)" = mariadbd ]' >/dev/null 2>&1 && [[ -S $socket ]] && "${db[@]}" -Nse "SELECT VERSION()" 2>/dev/null | grep -q '^10\.6\.28-MariaDB'; then ready=1; break; fi
+            sleep 1
+          done
+          [[ $ready == 1 ]] || { docker logs "$container"; exit 1; }
+          "${db[@]}" -Nse "SELECT VERSION()"
+          [[ $("${db[@]}" -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='sangit_combo_qa'") == 0 ]] || exit 77
+          "${db[@]}" <<'SQL'
+          CREATE DATABASE sangit_combo_qa;
+          CREATE USER 'sangit_combo_qa'@'localhost' IDENTIFIED BY 'disposable-combo-qa-only';
+          GRANT ALL PRIVILEGES ON sangit_combo_qa.* TO 'sangit_combo_qa'@'localhost';
+          SQL
+          cat > "$QA_WP_ROOT/wp-config.php" <<'PHP'
+          <?php
+          define('DB_NAME','sangit_combo_qa');
+          define('DB_USER','sangit_combo_qa');
+          define('DB_PASSWORD','disposable-combo-qa-only');
+          define('DB_HOST','localhost:/var/run/mysqld/mysqld.sock');
+          define('DB_CHARSET','utf8mb4');
+          define('DB_COLLATE','');
+          define('WP_HOME','http://combo-qa.invalid');
+          define('WP_SITEURL',WP_HOME);
+          define('WP_HTTP_BLOCK_EXTERNAL',true);
+          define('DISABLE_WP_CRON',true);
+          define('AUTOMATIC_UPDATER_DISABLED',true);
+          define('WP_DEBUG',false);
+          $table_prefix='qa_combo_';
+          if (!defined('ABSPATH')) define('ABSPATH',__DIR__.'/');
+          require_once ABSPATH.'wp-settings.php';
+          PHP
+          mkdir "$QA_WP_ROOT/wp-content/mu-plugins"
+          cat > "$QA_WP_ROOT/wp-content/mu-plugins/qa-no-mail.php" <<'PHP'
+          <?php
+          if (DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local') exit(77);
+          add_filter('pre_wp_mail','__return_true');
+          PHP
+          php8.3 -r 'define("WP_INSTALLING",true);require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||get_bloginfo("version")!=="7.1.5"||is_blog_installed())exit(77);require_once ABSPATH."wp-admin/includes/upgrade.php";wp_install("Combo isolated QA","qa_admin","qa@example.invalid",false,"","qa-disposable-password");wp_installing(false);update_option("woocommerce_currency","VND");update_option("woocommerce_calc_taxes","no");update_option("woocommerce_manage_stock","yes");require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("woocommerce/woocommerce.php");if(is_wp_error($e))throw new RuntimeException($e->get_error_message());echo "PASS disposable bootstrap\n";'
+          
+          cat > "$qa/reservation-ack.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-wp-preview-native-20261204')exit(77);
+          $root=realpath((string)getenv('QA_WP_ROOT'));$tmp=realpath((string)getenv('RUNNER_TEMP'));$dir=realpath((string)getenv('QA_ACK_DIR'));
+          if(!$root||!$tmp||!$dir||!str_starts_with($root,$tmp.'/')||!str_starts_with($dir,$tmp.'/'))exit(77);
+          require $root.'/wp-load.php';
+          global $wpdb;
+          if(DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local'||WC_VERSION!=='11.3.1'||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON||$wpdb->prefix!=='qa_combo_'||!$wpdb->dbh instanceof mysqli||!str_starts_with($wpdb->dbh->server_info,'10.6.28-MariaDB'))exit(77);
+          use Automattic\WooCommerce\Checkout\Helpers\ReserveStockException;
+          $mode=$argv[1]??'';$phase=$argv[2]??'';
+          if(!in_array($mode,['legacy','hpos'],true)||!in_array($phase,['seed','orders','fault','read'],true))exit(77);
+          $n=0;function ck(string $s,bool $ok):void{global $n;if(!$ok)throw new RuntimeException($s);++$n;echo "PASS $s\n";}
+          if($phase==='seed'){
+              if(count(wc_get_orders(['limit'=>1,'return'=>'ids']))!==0)exit(77);
+              update_option('woocommerce_custom_orders_table_data_sync_enabled','no');update_option('woocommerce_custom_orders_table_enabled',$mode==='hpos'?'yes':'no');
+              update_option('woocommerce_manage_stock','yes');update_option('woocommerce_hold_stock_minutes',10);
+              $p=new WC_Product_Simple();$p->set_name('Synthetic ACK');$p->set_sku('qa-ack-'.$mode);$p->set_regular_price('10000');$p->set_manage_stock(true);$p->set_stock_quantity(1);$p->set_backorders('no');$pid=$p->save();file_put_contents("$dir/product",(string)$pid);exit;
+          }
+          $pid=(int)file_get_contents("$dir/product");$p=wc_get_product($pid);
+          if(!$p||$p->get_sku()!=='qa-ack-'.$mode||!$p->managing_stock()||Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled()!==($mode==='hpos'))exit(77);
+          if($phase==='orders'){
+              foreach(['a','b'] as $role){$o=new WC_Order();$o->set_created_via('qa-reservation-ack');$o->set_status('pending');$o->add_product($p,1);$id=$o->save();file_put_contents("$dir/$role",(string)$id);}exit;
+          }
+          $ids=array_map(fn($role)=>(int)file_get_contents("$dir/$role"),['a','b']);[$aid,$bid]=$ids;
+          $a=wc_get_order($aid);$b=wc_get_order($bid);
+          foreach([$a,$b] as $o)if(!$o instanceof WC_Order||$o->get_created_via()!=='qa-reservation-ack'||!$o->has_status('pending'))exit(77);
+          $control=realpath((string)getenv('QA_PROXY_DIR'));if(!$control||!str_starts_with($control,$tmp.'/')||!is_file("$control/ready"))exit(77);
+          if($phase==='fault'){
+              mysqli_report(MYSQLI_REPORT_OFF);$original=(new mysqli_driver())->report_mode;$caught=false;
+              touch("$control/arm");
+              try{mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);wc_reserve_stock_for_order($a);}
+              catch(mysqli_sql_exception $e){$caught=true;echo 'ACK EXCEPTION CODE '.$e->getCode().PHP_EOL;}
+              finally{unlink("$control/arm");mysqli_report($original);}
+              $restored=(new mysqli_driver())->report_mode===$original;
+              // Replace only the failed connection of this disposable PHP process for shutdown.
+              $GLOBALS['wpdb']=new wpdb(DB_USER,DB_PASSWORD,DB_NAME,DB_HOST);$GLOBALS['wpdb']->set_prefix('qa_combo_');
+              ck('actual server OK withheld',is_file("$control/ack-withheld")&&!is_file("$control/fault-error"));
+              ck('strict delivery interrupts reservation',$caught);
+              ck('one target SQL attempt',(int)file_get_contents("$control/hits")===1);
+              ck('caller report mode restored',$restored);
+              echo "RESERVATION ACK $mode $n PASS / 0 FAIL (no retry or conversion)\n";exit;
+          }
+          // A new process and independent SQL connection inspect the committed row.
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          $db=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,'/var/run/mysqld/sangit-native-backend.sock');
+          if($db->query('SELECT DATABASE()')->fetch_row()[0]!==DB_NAME||!str_starts_with($db->server_info,'10.6.28-MariaDB'))exit(77);
+          $rows=fn()=>$db->query("SELECT order_id,stock_quantity,expires>NOW() AS active FROM qa_combo_wc_reserved_stock WHERE product_id=$pid ORDER BY order_id")->fetch_all(MYSQLI_ASSOC);
+          $r=$rows();ck('independent one durable exact hold',count($r)===1&&(int)$r[0]['order_id']===$aid&&(float)$r[0]['stock_quantity']===1.0&&(int)$r[0]['active']===1);
+          $denied=false;try{wc_reserve_stock_for_order($b);}catch(ReserveStockException $e){$denied=true;}
+          ck('competing reservation denied while uncertain hold active',$denied);
+          ck('no duplicate hold after peer denial',$rows()===$r);
+          // Expire only the known fixture hold. Never retry the uncertain operation.
+          $db->query("UPDATE qa_combo_wc_reserved_stock SET expires=DATE_SUB(NOW(),INTERVAL 1 MINUTE) WHERE order_id=$aid AND product_id=$pid");
+          ck('uncertain hold independently expired',(int)$rows()[0]['active']===0);
+          wc_reserve_stock_for_order($b);$rr=$rows();
+          ck('peer can reserve only after expiry',count($rr)===2&&count(array_filter($rr,fn($x)=>(int)$x['order_id']===$bid&&(int)$x['active']===1))===1);
+          ck('no physical reduction',(float)$db->query("SELECT meta_value FROM qa_combo_postmeta WHERE post_id=$pid AND meta_key='_stock'")->fetch_row()[0]===1.0);
+          ck('neither order converted or paid',$a->has_status('pending')&&$b->has_status('pending')&&!$a->get_data_store()->get_stock_reduced($aid)&&!$b->get_data_store()->get_stock_reduced($bid)&&!$a->get_date_paid()&&!$b->get_date_paid());
+          ck('one lost-ack write remains recorded',(int)file_get_contents("$control/hits")===1);
+          echo "ACK OBSERVATION mode=$mode original_hold=expired peer_hold=active physical_stock=1 conversion=none\n";
+          // Fixture-only disposal; no compensation algorithm.
+          echo "RESERVATION ACK READ $mode $n PASS / 0 FAIL (isolated only)\n";
+          PHP
+          export QA_ACK_DIR="$qa/ack";mkdir "$QA_ACK_DIR"
+          php8.3 -l "$qa/reservation-ack.php"
+          php8.3 "$qa/reservation-ack.php" "$FAULT_MODE" seed
+          php8.3 "$qa/reservation-ack.php" "$FAULT_MODE" orders
+          cat > "$qa/insert-proxy.py" <<'PY'
+          import os,sys,socket,select,threading,re
+          from pathlib import Path
+          assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted" and os.getenv("GITHUB_REF")=="refs/heads/qa/combo-wp-preview-native-20261204"
+          mode,stage,work=sys.argv[1:]
+          assert mode in ("legacy","hpos") and stage=="reservation"
+          work=Path(work).resolve()
+          assert work.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
+          front="/var/run/mysqld/mysqld.sock"
+          back="/var/run/mysqld/sangit-native-backend.sock"
+          target=re.compile(rb"^\s*INSERT\s+INTO\s+\x60?qa_combo_wc_reserved_stock\x60?\s*\(",re.I)
+          def matches(m,p):
+              return b"ON DUPLICATE KEY UPDATE" in p.upper() and b"FOR UPDATE" in p.upper()
+          lock=threading.Lock(); hits=0
+          def exact(s,n):
+              data=b""
+              while len(data)<n:
+                  part=s.recv(n-len(data))
+                  if not part: raise EOFError()
+                  data+=part
+              return data
+          def packet(s):
+              h=exact(s,4); n=int.from_bytes(h[:3],"little")
+              if n>1048576: raise ValueError("packet limit")
+              return h,exact(s,n)
+          def handle(c):
+              global hits
+              try:
+                  with c, socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as d:
+                      d.connect(back);c.settimeout(15);d.settimeout(15)
+                      while True:
+                          rr,_,_=select.select([c,d],[],[],30)
+                          if not rr:return
+                          for source in rr:
+                              h,p=packet(source)
+                              m=target.match(p[1:]) if source is c and h[3]==0 and p[:1]==b"\x03" and (work/"arm").exists() else None
+                              if m and matches(m,p):
+                                  with lock:
+                                      hits+=1; number=hits
+                                      (work/"hits").write_text(str(hits))
+                                  if number==1:
+                                      d.sendall(h+p)
+                                      rh,rp=packet(d)
+                                      if rh[3]!=1 or rp[:1]!=b"\x00":
+                                          (work/"fault-error").write_text("target did not return OK")
+                                          c.sendall(rh+rp);return
+                                      (work/"ack-withheld").write_text("server OK withheld")
+                                      c.shutdown(socket.SHUT_RDWR);return
+                              (d if source is c else c).sendall(h+p)
+              except (EOFError,ConnectionError,TimeoutError,OSError):pass
+              except Exception as e:
+                  (work/"fault-error").write_text(type(e).__name__)
+          with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+              listener.bind(front);os.chmod(front,0o777);listener.listen(32)
+              (work/"ready").touch()
+              while True:
+                  c,_=listener.accept();threading.Thread(target=handle,args=(c,),daemon=True).start()
+          PY
+          mkdir "$qa/proxy"
+          [[ -S /var/run/mysqld/mysqld.sock && ! -e /var/run/mysqld/sangit-native-backend.sock ]] || exit 77
+          sudo mv /var/run/mysqld/mysqld.sock /var/run/mysqld/sangit-native-backend.sock
+          proxy=''
+          trap 'if [[ -n "$proxy" ]]; then kill "$proxy" 2>/dev/null || true; wait "$proxy" 2>/dev/null || true; fi; sudo rm -f /var/run/mysqld/mysqld.sock; docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -f /var/run/mysqld/sangit-native-backend.sock; rm -rf -- "$qa"' EXIT
+          python3 "$qa/insert-proxy.py" "$FAULT_MODE" "$FAULT_STAGE" "$qa/proxy" > "$qa/proxy.log" 2>&1 &
+          proxy=$!
+          for i in {1..100}; do [[ ! -f "$qa/proxy/ready" ]] || break; sleep 0.05; done
+          [[ -f "$qa/proxy/ready" ]] || { cat "$qa/proxy.log"; exit 1; }
+          export QA_PROXY_DIR="$qa/proxy"
+          python3 -m py_compile "$qa/insert-proxy.py"
+          php8.3 "$qa/reservation-ack.php" "$FAULT_MODE" fault | tee "$qa/ack-fault.txt"
+          grep -Fx "RESERVATION ACK $FAULT_MODE 4 PASS / 0 FAIL (no retry or conversion)" "$qa/ack-fault.txt"
+          php8.3 "$qa/reservation-ack.php" "$FAULT_MODE" read | tee "$qa/ack-read.txt"
+          grep -Fx "RESERVATION ACK READ $FAULT_MODE 8 PASS / 0 FAIL (isolated only)" "$qa/ack-read.txt"
+          echo 'RESERVATION ACK SCOPED QA PASS / NO DEPLOY'
