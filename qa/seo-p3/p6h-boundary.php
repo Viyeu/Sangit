@@ -5,16 +5,15 @@ defined('ABSPATH') || exit;
  * Commit-before-anchor crash fails closed; no automatic reseal or recovery.
  */
 final class AISEOS_SEO_P6H_Boundary {
+    private const URL='https://sangit.vn/daikin-ftkb25zvmv-1hp-chon-cong-suat-bao-duong.html';
     private static function blocked(string $why): array {
         return ['status'=>'blocked','reason'=>$why,'synthetic'=>true,'live_eligible'=>false,
             'execution_allowed'=>false,'decision'=>'NO_OP','persistent_anchor_verified'=>false];
     }
     private static function enabled(): bool {
         return PHP_SAPI==='cli'&&defined('AISEOS_P6_SYNTHETIC_QA')&&AISEOS_P6_SYNTHETIC_QA===true&&
-            defined('AISEOS_P6E_STORAGE_QA')&&AISEOS_P6E_STORAGE_QA===true&&
-            defined('AISEOS_P6G_ANCHOR_QA')&&AISEOS_P6G_ANCHOR_QA===true&&
             defined('AISEOS_P6H_BOUNDARY_QA')&&AISEOS_P6H_BOUNDARY_QA===true&&
-            defined('AISEOS_P6G_ANCHOR_ROOT')&&defined('AISEOS_P6E_QA_ROOT')&&function_exists('posix_geteuid');
+            defined('AISEOS_P6H_ANCHOR_ROOT')&&defined('AISEOS_P6H_LEDGER_ROOT')&&function_exists('posix_geteuid');
     }
     private static function root($root,string $pattern): bool {
         return is_string($root)&&preg_match($pattern,$root)===1&&realpath($root)===$root&&
@@ -27,9 +26,9 @@ final class AISEOS_SEO_P6H_Boundary {
     }
     private static function guarded(callable $work,bool $recovery=false): array {
         if(!self::enabled())return self::blocked('qa_only');
-        $root=AISEOS_P6G_ANCHOR_ROOT;$ledger=AISEOS_P6E_QA_ROOT;
-        if(!self::root($root,'~^/tmp/p6g-anchor-[A-Za-z0-9]{8}$~D')||
-            !self::root($ledger,'~^/tmp/p6e-ledger-[A-Za-z0-9]{8}$~D'))return self::blocked('root');
+        $root=AISEOS_P6H_ANCHOR_ROOT;$ledger=AISEOS_P6H_LEDGER_ROOT;
+        if(!self::root($root,'~^/tmp/p6h-anchor-[A-Za-z0-9]{8}$~D')||
+            !self::root($ledger,'~^/tmp/p6h-ledger-[A-Za-z0-9]{8}$~D'))return self::blocked('root');
         $lockPath=$root.'/checkpoint.lock';$anchor=$root.'/checkpoint.sha256';$db=$ledger.'/replay.sqlite';
         if(!self::regular($lockPath,0))return self::blocked('lock_missing');
         $lock=@fopen($lockPath,'r+b');
@@ -37,7 +36,7 @@ final class AISEOS_SEO_P6H_Boundary {
         try{
             if(!flock($lock,LOCK_EX|LOCK_NB))return self::blocked('busy');
             if(!self::regular($anchor,64)||!self::regular($db,1048576))return self::blocked('checkpoint_missing');
-            foreach(['-journal','-wal','-shm'] as $suffix){
+            foreach(['-journal','-wal','-shm','.restore'] as $suffix){
                 clearstatcache(true,$db.$suffix);
                 if(file_exists($db.$suffix)||is_link($db.$suffix))return self::blocked('pending_store_recovery');
             }
@@ -61,6 +60,10 @@ final class AISEOS_SEO_P6H_Boundary {
             $pending=$anchor.'.pending';
             if(!self::writeNew($pending,$expected))return self::blocked('pending_write_failed');
             $r=self::storeAdmit($now,$article,$registry,$manifest,$sig,$request,$response);
+            foreach(['-journal','-wal','-shm'] as $suffix){
+                clearstatcache(true,$db.$suffix);
+                if(file_exists($db.$suffix)||is_link($db.$suffix))return self::blocked('pending_store_recovery');
+            }
             $next=hash_file('sha256',$db);
             if(($r['status']??null)!=='admitted'){
                 if($next!==$expected)return self::blocked('unexpected_store_change');
@@ -100,6 +103,7 @@ final class AISEOS_SEO_P6H_Boundary {
      * Caller is the isolated authorized QA harness. Pending admission/sidecars forbid restore.
      */
     public static function restore(string $expectedCurrent,string $expectedAnchor): array {
+        if(!self::enabled())return self::blocked('qa_only');
         if(!defined('AISEOS_P6H_RECOVERY_QA')||AISEOS_P6H_RECOVERY_QA!==true)return self::blocked('recovery_off');
         return self::guarded(static function($anchor,$db,$expected)use($expectedCurrent,$expectedAnchor){
             $current=hash_file('sha256',$db);
@@ -121,10 +125,10 @@ final class AISEOS_SEO_P6H_Boundary {
         },true);
     }
     private static function open(bool $write): SQLite3 {
-        if(!self::enabled()||!class_exists('SQLite3')||!defined('AISEOS_P6E_QA_ROOT')||
+        if(!self::enabled()||!class_exists('SQLite3')||!defined('AISEOS_P6H_LEDGER_ROOT')||
             !function_exists('posix_geteuid'))throw new RuntimeException('qa_scope');
-        $root=AISEOS_P6E_QA_ROOT;
-        if(!is_string($root)||!preg_match('~^/tmp/p6e-ledger-[A-Za-z0-9]{8}$~D',$root)||realpath($root)!==$root||
+        $root=AISEOS_P6H_LEDGER_ROOT;
+        if(!is_string($root)||!preg_match('~^/tmp/p6h-ledger-[A-Za-z0-9]{8}$~D',$root)||realpath($root)!==$root||
             !is_dir($root)||(fileperms($root)&07777)!==0700||fileowner($root)!==posix_geteuid())
             throw new RuntimeException('qa_root');
         $file=$root.'/replay.sqlite';
