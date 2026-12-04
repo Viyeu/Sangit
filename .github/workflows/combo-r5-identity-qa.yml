@@ -191,9 +191,12 @@ jobs:
           $o->update_meta_data('_sangit_combo_r5_owner',$owner);$o->save();
           $o->delete(false);$v=readFresh($mode,$op,$owner);
           ck('trash retains fence',$v['state']==='TRASH'&&$v['id']===$id&&!$index->claim($op,$owner));
-          // Same previously validated synthetic object has the original id; no unrelated cleanup.
-          if($o->get_id()!==$id||$o->get_created_via()!=='sangit-combo-r5-qa')exit(77);
-          $o->delete(true);
+          // WC_Data::delete(false) sets the original object's id to zero even for trash.
+          // Rehydrate by saved primary key and independently revalidate synthetic ownership.
+          if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
+          $trashed=new WC_Order($id);
+          if($trashed->get_id()!==$id||$trashed->get_created_via()!=='sangit-combo-r5-qa'||$trashed->get_meta('_sangit_combo_r5_operation',true)!==$op||$trashed->get_meta('_sangit_combo_r5_owner',true)!==$owner)exit(77);
+          $trashed->delete(true);
           ck('delete retains tombstone',readFresh($mode,$op,$owner)['state']==='TOMBSTONE'&&!$index->claim($op,$owner));
           // Actual connection loss after Woo CRUD persisted, before index binding.
           $op2=h('qa-disconnect-'.$mode);ck('disconnect fence claimed',$index->claim($op2,$owner));
@@ -206,7 +209,7 @@ jobs:
           ck('independent reader denies retry after lost connection',readFresh($mode,$op2,$owner)['state']==='UNCERTAIN'&&!$index->claim($op2,$owner));
           // Reconcile manually from a separate fresh process; never bind merely from an uncertain client response.
           // Cleanup only test-owned order in this disposable fixture.
-          $p=proc_open([PHP_BINARY,'-r','require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid")exit(77);$o=wc_get_order((int)$argv[1]);if(!$o instanceof WC_Order||$o->get_created_via()!=="sangit-combo-r5-qa")exit(77);$o->delete(true);', (string)$id2],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
+          $p=proc_open([PHP_BINARY,'-r','require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid")exit(77);$o=wc_get_order((int)$argv[1]);if(!$o instanceof WC_Order||$o->get_created_via()!=="sangit-combo-r5-qa"||$o->get_meta("_sangit_combo_r5_operation",true)!==$argv[2]||$o->get_meta("_sangit_combo_r5_owner",true)!==$argv[3])exit(77);$o->delete(true);if(wc_get_order((int)$argv[1]))exit(77);', (string)$id2,$op2,$owner],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
           if(!is_resource($p))exit(77);foreach($pipes as $pipe)fclose($pipe);ck('isolated cleanup',proc_close($p)===0);
           echo "R5 IDENTITY $mode $n PASS / 0 FAIL (index prototype, native CRUD post-save disconnect; not commit-ack loss)\n";
           PHP
