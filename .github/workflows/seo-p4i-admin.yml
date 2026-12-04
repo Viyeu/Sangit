@@ -107,6 +107,11 @@ jobs:
           php -l p6e-studio-candidate.php
           php -l test-p6e-native.php
           php test-p6e-native.php "$RUNNER_TEMP/wordpress" "$P6E_ROOT"
+          php -l p7c-admin.php
+          php -l p7c-studio-candidate.php
+          php -l test-p7c-native.php
+          php test-p7c-native.php "$RUNNER_TEMP/wordpress"
+          sha256sum p7c-admin.php p7c-studio-candidate.php test-p7c-native.php
           sha256sum p6e-admin.php p6e-studio-candidate.php test-p6e-native.php
           sha256sum p5h-storage-admin.php p5h-studio-candidate.php test-p5h-studio.php
           sha256sum p4i-admin-preview.php p4i-studio-candidate.php test-p4i-studio.php test-p4i-admin-http.mjs
@@ -260,3 +265,24 @@ jobs:
           test "$(sha256sum "$P6E_ROOT/replay.sqlite" | cut -d' ' -f1)" = "$P6E_BEFORE"
           echo 'P6E BROWSER STORE SHA UNCHANGED'
           sha256sum test-p6e-admin-http.mjs
+          kill "$SERVER_PID"
+          wait "$SERVER_PID" 2>/dev/null || true
+          cp p7c-studio-candidate.php "$PKG/class-p2-studio.php"
+          for src in p7a-decision.php p7b-presentation.php p7c-admin.php; do
+            cp "$src" "$PKG/class-$src"
+          done
+          cat > "$RUNNER_TEMP/wordpress/wp-content/mu-plugins/p7-qa-config.php" <<'PHP'
+          <?php
+          if(!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')exit;
+          define('AISEOS_P7_SYNTHETIC_QA',true);
+          PHP
+          php -d opcache.enable_cli=0 -S 127.0.0.1:8765 -t "$RUNNER_TEMP/wordpress" > "$RUNNER_TEMP/p3c-http.log" 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 20); do
+            if curl --silent --output /dev/null --max-time 2 http://127.0.0.1:8765/wp-login.php; then break; fi
+            sleep 1
+          done
+          kill -0 "$SERVER_PID"
+          node test-p7d-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          test "$(sha256sum "$P6E_ROOT/replay.sqlite" | cut -d' ' -f1)" = "$P6E_BEFORE"
+          sha256sum test-p7d-admin-http.mjs
