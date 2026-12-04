@@ -108,3 +108,45 @@ grep -Fx 'NATIVE-OFF 10 PASS / 0 FAIL' "$qa/native-off.txt"
 php8.3 "$qa/tests/contract.php" native-on | tee "$qa/native-on.txt"
 grep -Fx 'NATIVE-ON 24 PASS / 0 FAIL' "$qa/native-on.txt"
 echo 'P3B TRANSPORT QA PASS (native CLI negative gates + local doubles; no production activation)'
+
+
+# P3B.2 lifecycle candidate and browser fixture. No live HTTP, production WP, or deployment.
+ui="$qa/lifecycle"
+assets="$qa/lifecycle-assets"
+mkdir "$ui" "$assets" "$qa/ui-panel" "$qa/ui-old"
+base64 -d "$profile/integration/payload.b64" > "$qa/lifecycle.tar.xz"
+echo '04a162088dc5e2921b6031597501fc80237c2d2c1311d4516e8791bff4117c3c  '"$qa/lifecycle.tar.xz" | sha256sum -c -
+tar -xJf "$qa/lifecycle.tar.xz" -C "$ui"
+(cd "$ui"; sha256sum -c SHA256SUMS)
+for item in 'ui-panel|qa/combo-http/assets.b64|003289c4d5f9eb755920d2cfd390da92d8b5274402a5b71705ca8dcd206a3d14' 'ui-old|qa/combo-native-014/fixtures.b64|9c14cf3a553bd7899e011c1e225b5655e445dbcb0b574b3658b88b09d7efad2b'; do
+  IFS='|' read -r name path digest <<< "$item"
+  base64 -d "$repo/$path" > "$qa/$name.tar.xz"
+  echo "$digest  $qa/$name.tar.xz" | sha256sum -c -
+  tar -xJf "$qa/$name.tar.xz" -C "$qa/$name"
+done
+cp "$qa/ui-panel/"{panel.js,preview.js,panel.php,panel.css} "$assets/"
+cp "$qa/ui-old/"quick-order-preview.{js,php,css} "$assets/"
+cp "$qa/candidate/admin-transport.js" "$assets/"
+(cd "$assets"; sha256sum -c <<'SUM'
+6c51cfb45bc2572fd821bcf2a03e5731c0254bd24f0b505c01c205611cc46234  admin-transport.js
+f0ac45bdb535ad8b7d43362e44ba8d291816bbd1eb854db6491d2951d714a0cc  panel.css
+81c88f02c2c5213e6b6f329477a20e99c64ef696abcc21c93388551058326f7f  panel.js
+2fab8303cf9bb68b3d7528b8242cf90bdeb25c27642d4a1ad4fcc5df0f137f4e  panel.php
+ad868cdfe38a34594232644a9fe597d732375e9aae9b0ad71315a169ef7c7c6e  preview.js
+5f62dc8e8106df4dc81980b24d049db4d702eb12aeb61f473d5761d66f016f67  quick-order-preview.css
+e4cddfffc90b5aa9981a03df47381f9b93e2b4d535e24b6f6738e23849e661a4  quick-order-preview.js
+6f3069e0a29c0fa3ccb7ccf25920ee2bac43ab1d32894b7abf7942879f6f293e  quick-order-preview.php
+SUM
+)
+node --input-type=module --check < "$ui/candidate/admin-lifecycle.js"
+php8.3 -l "$ui/tests/host.php"
+python3 -m py_compile "$ui/tests/browser.py"
+node "$ui/tests/lifecycle.mjs" | tee "$qa/lifecycle-results.txt"
+grep -Fx 'LIFECYCLE 33 PASS / 0 FAIL (Node contract doubles)' "$qa/lifecycle-results.txt"
+export QA_CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+[[ -x "$QA_CHROME" ]] || exit 77
+python3 -m venv "$qa/lifecycle-venv"
+"$qa/lifecycle-venv/bin/pip" install --disable-pip-version-check playwright==1.56.0
+"$qa/lifecycle-venv/bin/python" "$ui/tests/browser.py" --assets "$assets" --candidate "$ui/candidate" --php php8.3 | tee "$qa/lifecycle-browser.txt"
+grep -Fx 'ADMIN LIFECYCLE 271 PASS / 0 FAIL (local browser, synthetic legacy caller and quote)' "$qa/lifecycle-browser.txt"
+echo 'P3B.2 UI LIFECYCLE FIXTURE PASS / NO DEPLOY'
