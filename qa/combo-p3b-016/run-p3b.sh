@@ -342,7 +342,7 @@ bash "$p5/native/run-native.sh"
 
 
 # P4/P5 concurrent native order and exact VietQR gateway QA. Disposable DB only.
-[[ $(git hash-object "$profile/p4p5/extra.php") == 1e3d4c0c0f718da56aeee6bd0cfb54e40739dea3 ]]
+[[ $(git hash-object "$profile/p4p5/extra.php") == a43280aed76153769c38502a05647f2b44f53af2 ]]
 [[ $(git hash-object "$profile/p4p5/gateway-1.0.3.php") == 470e348af4c010e304ab2b916f7c7235b7ab90de ]]
 echo "5e28e866375277a77e81fbdd0de9d42367959d4bbfd6c9aecac89eacaa3e3fd4  $profile/p4p5/gateway-1.0.3.php" | sha256sum -c -
 cp "$profile/p4p5/extra.php" "$p5/native/extra.php"

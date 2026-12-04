@@ -128,11 +128,19 @@ try{
     foreach($exits as $i=>$code){if($code!==0){echo 'worker exit '.$i.' '.$code.PHP_EOL;throw new RuntimeException('worker failed');}$r=json_decode(trim(file_get_contents($dir.'/out-'.$i)),true,8,JSON_THROW_ON_ERROR);if(!is_array($r))throw new RuntimeException('worker result');$results[]=$r;}
     ck('race exactly one create and three denied/replay',array_sum(array_column($results,'creates'))===1&&count(array_filter($results,static fn($r)=>$r['state']==='CREATED'))===1&&count(array_filter($results,static fn($r)=>in_array($r['state'],['DB_RACE_DENIED','RECONCILE_ONLY','REPLAY_EXISTING'],true)))===3);
     $id=array_values(array_filter($results,static fn($r)=>$r['state']==='CREATED'))[0]['id'];
+    // Parent loaded the product before independent child processes mutated stock. Flush ONLY
+    // this disposable request's nonpersistent object cache before readback; never production cache.
+    $cachedStock=wc_get_product(70538)->get_stock_quantity();
+    if(wp_using_ext_object_cache()===true||!wp_cache_flush_runtime())throw new RuntimeException('fixture cache gate');
+    $freshStock=wc_get_product(70538)->get_stock_quantity();
+    echo 'QA stock parent preflush='.(int)$cachedStock.' postflush='.(int)$freshStock.PHP_EOL;
     $orders=wc_get_orders(['limit'=>5,'return'=>'ids']);ck('race database exactly one order',count($orders)===1&&(int)$orders[0]===$id);
     $db=db();$ledger=ledger($db);$port=new WooPort($user->ID,$owner,$address);$r=$port->read($id);
     ck('race exact saved order',is_array($r)&&PaymentContract::verified($s,$r,$id,$op));
     ck('race durable replay same order',$ledger->lookup($intent)['order_id']===$id&&$ledger->reserve($intent)['decision']==='REPLAY_EXISTING');
-    ck('race handoff and stock once',$port->handoff($s,$id,$op,$ledger,$intent)!==null&&wc_get_product(70538)->get_stock_quantity()===4);
+    $handoff=$port->handoff($s,$id,$op,$ledger,$intent);
+    echo 'QA race handoff '.($handoff!==null?'verified':'denied').' stock='.(int)wc_get_product(70538)->get_stock_quantity().PHP_EOL;
+    ck('race handoff and stock once',$handoff!==null&&$freshStock===4&&wc_get_product(70538)->get_stock_quantity()===4);
     $o=wc_get_order($id);verify_qr($g,$o,$s['gross_total']);
     $o->update_status('cancelled','QA race cleanup');$o=wc_get_order($id);
     ck('race cancellation restores stock',wc_get_product(70538)->get_stock_quantity()===5);
