@@ -100,6 +100,8 @@ jobs:
             sha256sum -c <<'EOF'
           a75b4137422275dd873f418b82d8a6f78fc63d9eeba36c7aad53e6bda027b50b  p6b-strict-json.php
           bc3eebc84818da56f303135482e326673535a54a6c15cba921d7c9e3371bf2ee  p6b-response.php
+          71f0a1237815637189ac3eb9d7f2bb26e44c2fd86e72497084b097651b3ea3bf  p6c-transport.php
+          d6ca2bd8422e4762aa870086dd63d1a96e3016c3fee57b8ddc646f721d840a1a  test-p6c-native.php
           EOF
             php -l p6c-transport.php
             php -l test-p6c-native.php
