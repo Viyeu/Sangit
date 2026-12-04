@@ -70,3 +70,25 @@ jobs:
           php -l pilot-entry.php
           php test-native.php "$RUNNER_TEMP/wordpress"
           sha256sum inventory-evidence.php evidence-preview.php decision-preview.php native-extracted.php test-native.php pilot-entry.php
+          sha256sum content-preview-admin.php content-preview-view.php content-preview.js content-preview.css
+  browser:
+    if: github.ref == 'refs/heads/qa/seo-p3'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: '8.3'
+          coverage: none
+      - name: Render isolated panel and test responsive browser
+        run: |
+          set -euo pipefail
+          cd qa/seo-p3
+          php render-p3c.php > "$RUNNER_TEMP/p3c.html"
+          node --check content-preview.js
+          python3 -m venv "$RUNNER_TEMP/p3c-browser"
+          "$RUNNER_TEMP/p3c-browser/bin/pip" install --disable-pip-version-check playwright==1.51.0
+          "$RUNNER_TEMP/p3c-browser/bin/python" test-p3c-browser.py "$RUNNER_TEMP/p3c.html"
