@@ -1,0 +1,112 @@
+name: SangIT Combo MariaDB 10.6 ledger QA
+on:
+  push:
+    branches: ['qa/combo-mariadb-20261204']
+    paths: ['.github/workflows/combo-mariadb-ledger.yml']
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      mariadb:
+        image: mariadb:10.6.28
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-fixture-only
+          MARIADB_ROOT_HOST: '%'
+          MARIADB_DATABASE: combo_qa
+        ports:
+          - 33306:3306
+        options: --health-cmd="mariadb-admin ping --silent" --health-interval=5s --health-timeout=3s --health-retries=20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact prior ledger candidate, isolated SQL only
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_REF:-} == refs/heads/qa/combo-mariadb-20261204 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y php8.3-cli php8.3-mysql
+          qa=$(mktemp -d "$RUNNER_TEMP/combo-maria.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          mkdir "$qa/p5" "$qa/core"
+          cat qa/combo-p3b-016/p4p5/woo-{01,02,03,04}.b64 | base64 -d > "$qa/p5.tar.xz"
+          echo "5a75db2fc314b8254265fdecf436bd91d745e97e301657ff8cad0efe7cf3e717  $qa/p5.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/p5.tar.xz" -C "$qa/p5"
+          base64 -d qa/combo-wp-preview/payload.b64 > "$qa/core.tar.xz"
+          echo "95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  $qa/core.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/core.tar.xz" -C "$qa/core"
+          cp "$qa/core/quote.php" "$qa/p5/lib/quote.php"
+          echo "8bb0ade29526b51fdee32fcd2a4d3f16ada9728e6be2244b231e2f78dcf76522  $qa/p5/lib/quote.php" | sha256sum -c -
+          echo "3cf64e812fa6be85b19d7e1b9a92f7bc5be7b7b109a6209100fe6f513d04be7b  $qa/p5/lib/order-intent.php" | sha256sum -c -
+          echo "06aedcb2ca62bb2c1c5e5ac35a40eb5fea2067a0fcfc66cf900c821bb76bb7d8  $qa/p5/lib/reservation.php" | sha256sum -c -
+          # Extract only the exact prior reviewed transformation from the pinned commit.
+          git show d57a602f8bb60f808de17a71991e29116004ea64:qa/combo-p3b-016/run-p3b.sh > "$qa/prior.sh"
+          python3 - "$qa" <<'PY'
+          from pathlib import Path
+          import sys, hashlib
+          q=Path(sys.argv[1]); script=(q/'prior.sh').read_text()
+          marker="p=root/'lib/mysql-options.php'"
+          start=script.index(marker)
+          end=script.index("p=root/'native/woo-test.php'",start)
+          fragment=script[start:end]
+          # This fragment is from the already-reviewed private QA branch, not production.
+          exec(fragment,{"root":q/'p5',"sha256":hashlib.sha256})
+          PY
+          echo "5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2  $qa/p5/lib/mysql-options.php" | sha256sum -c -
+          php8.3 -l "$qa/p5/lib/mysql-options.php"
+          cat > "$qa/test.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          use SangIT\Combo\P1DC\{MySqlOptions,Reservation};
+          if(PHP_SAPI!=='cli'||defined('ABSPATH')||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-mariadb-20261204')exit(77);
+          require __DIR__.'/p5/lib/mysql-options.php';
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          function conn():mysqli {
+              $d=new mysqli('127.0.0.1','root','synthetic-fixture-only','combo_qa',33306);
+              if(!str_starts_with($d->server_info,'10.6.28-MariaDB')||$d->query('SELECT DATABASE()')->fetch_row()[0]!=='combo_qa')throw new RuntimeException('fixture_identity');
+              return $d;
+          }
+          $pass=0;
+          function ck(string $name,bool $ok):void {global $pass;if(!$ok)throw new RuntimeException($name);echo "PASS $name\n";++$pass;}
+          function denied(callable $f,string $reason):bool{try{$f();return false;}catch(RuntimeException $e){return $e->getMessage()===$reason;}}
+          $db=conn();$peer=conn();echo 'DB engine '.$db->server_info.PHP_EOL;
+          ck('empty isolated database',(int)$db->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")->fetch_row()[0]===0);
+          $db->query("CREATE TABLE qa_options (option_name varchar(191) NOT NULL PRIMARY KEY, option_value longtext NOT NULL, autoload varchar(20) NOT NULL) ENGINE=InnoDB");
+          $rows=new MySqlOptions($db,'qa_options',false,true);$other=new MySqlOptions($peer,'qa_options',false,true);
+          ck('original MariaDB variable supported',(int)$db->query('SELECT @@in_transaction')->fetch_row()[0]===0);
+          $db->begin_transaction();try {
+            ck('empty caller transaction rejected',denied(fn()=>$rows->atomic(fn()=>true),'existing_tx'));
+            ck('empty caller transaction preserved',(int)$db->query('SELECT @@in_transaction')->fetch_row()[0]===1);
+            $db->query("INSERT INTO qa_options VALUES ('synthetic_probe','fixture','no')");
+            ck('written caller transaction rejected',denied(fn()=>$rows->atomic(fn()=>true),'existing_tx'));
+            ck('caller write not committed',(int)$peer->query("SELECT COUNT(*) FROM qa_options")->fetch_row()[0]===0);
+            ck('caller write not rolled back',(int)$db->query("SELECT COUNT(*) FROM qa_options")->fetch_row()[0]===1);
+          }finally{$db->rollback();}
+          ck('caller rollback clean',(int)$peer->query('SELECT COUNT(*) FROM qa_options')->fetch_row()[0]===0);
+          $db->autocommit(false);try{ck('autocommit off denied',denied(fn()=>$rows->atomic(fn()=>true),'existing_tx'));}finally{$db->autocommit(true);}
+          ck('restored transaction gate',$rows->atomic(fn()=>true)===true);
+          $owner=hash('sha256','synthetic-owner');$binding=hash('sha256','synthetic-binding');
+          $intent=['owner'=>$owner,'request_id'=>str_repeat('a',32),'token_hash'=>hash('sha256','synthetic-token'),'binding'=>$binding,'snapshot'=>['owner'=>$owner,'binding'=>$binding],'mode'=>'OFFLINE_PLAN_ONLY','payment_authorized'=>false];
+          $ledger=new Reservation($rows);$reader=new Reservation($other);
+          $res=$ledger->reserve($intent);ck('durable reservation',$res['decision']==='RESERVED_NEW');
+          ck('independent connection sees reserved',$reader->lookup($intent)['state']==='RESERVED');
+          ck('duplicate denied',$reader->reserve($intent)['decision']==='RECONCILE_ONLY');
+          ck('token conflict denied',denied(fn()=>$reader->reserve(array_replace($intent,['request_id'=>str_repeat('b',32)])),'conflict'));
+          $db->begin_transaction();try {
+            $db->query("SELECT option_name FROM qa_options FOR UPDATE");
+            $peer->query('SET SESSION innodb_lock_wait_timeout=1');
+            $timeout=false;try{$reader->lookup($intent);}catch(mysqli_sql_exception $e){$timeout=$e->getCode()===1205;}
+            ck('lock timeout fail closed',$timeout);
+            ck('lock timeout rollback restored',(int)$peer->query('SELECT @@in_transaction')->fetch_row()[0]===0);
+          }finally{$db->rollback();}
+          ck('reservation still durable after timeout',$reader->lookup($intent)['state']==='RESERVED');
+          ck('uncertain outcome no retry',$ledger->outcome($intent,$res['claim'],'exception_or_timeout',0,fn()=>false)['state']==='UNCERTAIN');
+          ck('uncertain independent replay denied',$reader->reserve($intent)['decision']==='RECONCILE_ONLY');
+          ck('exact two ledger rows',(int)$peer->query('SELECT COUNT(*) FROM qa_options')->fetch_row()[0]===2);
+          echo "NATIVE MARIADB LEDGER $pass PASS / 0 FAIL (synthetic SQL only; no WordPress/WooCommerce/orders)\n";
+          PHP
+          php8.3 "$qa/test.php"
