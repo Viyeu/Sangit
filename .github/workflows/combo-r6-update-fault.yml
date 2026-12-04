@@ -448,12 +448,15 @@ jobs:
           assert work.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
           front="/var/run/mysqld/mysqld.sock"
           back="/var/run/mysqld/sangit-native-backend.sock"
-          target=re.compile(rb"^\s*UPDATE\s+\x60?qa_combo_(posts|wc_orders|postmeta)\x60?\s+SET\s+",re.I)
+          target=re.compile(rb"^\s*(UPDATE\s+|INSERT\s+INTO\s+)\x60?qa_combo_(posts|wc_orders|postmeta)\x60?\s",re.I)
           def matches(m,p):
-              table=m.group(1).lower()
+              verb=m.group(1).strip().upper()
+              table=m.group(2).lower()
               if stage=="stock":
-                  return table==b"postmeta" and re.search(rb"\bpost_id\s*=\s*70538\b",p,re.I) is not None and b"'_stock'" in p and re.search(rb"meta_value\s*=\s*meta_value\s*-",p,re.I) is not None
-              return table==(b"posts" if mode=="legacy" else b"wc_orders") and b"'wc-on-hold'" in p
+                  return verb==b"UPDATE" and table==b"postmeta" and re.search(rb"\bpost_id\s*=\s*70538\b",p,re.I) is not None and b"'_stock'" in p and re.search(rb"meta_value\s*=\s*meta_value\s*-",p,re.I) is not None
+              if table!=(b"posts" if mode=="legacy" else b"wc_orders") or b"'wc-on-hold'" not in p:return False
+              # HPOS persists order changes through native INSERT ... ON DUPLICATE KEY UPDATE.
+              return verb==b"UPDATE" or (mode=="hpos" and verb==b"INSERT INTO" and re.search(rb"ON\s+DUPLICATE\s+KEY\s+UPDATE",p,re.I) is not None)
 
           lock=threading.Lock(); hits=0
           def exact(s,n):
@@ -489,6 +492,7 @@ jobs:
                                           (work/"fault-error").write_text("target did not return OK")
                                           c.sendall(rh+rp);return
                                       (work/"ack-withheld").write_text("server OK withheld")
+                                      (work/"statement-kind").write_text(m.group(1).strip().decode("ascii").upper())
                                       c.shutdown(socket.SHUT_RDWR);return
                               (d if source is c else c).sendall(h+p)
               except (EOFError,ConnectionError,TimeoutError,OSError):pass
@@ -537,10 +541,10 @@ jobs:
           $count=(int)$reader->query($sql)->fetch_row()[0];
           $state=$ledger->lookup($intent)['state']??'missing';
           $hits=(int)@file_get_contents($control.'/hits');
-          echo 'STATEMENT OBSERVATION mode='.$mode.' stage='.getenv('FAULT_STAGE').' report='.$report.' state='.($result['state']??'missing').' replay='.($replay['state']??'missing').' ledger='.$state.' insert_attempts='.$hits.' order_headers='.$count.' port_creates='.($port->creates-$before).PHP_EOL;
+          echo 'STATEMENT OBSERVATION mode='.$mode.' stage='.getenv('FAULT_STAGE').' report='.$report.' state='.($result['state']??'missing').' replay='.($replay['state']??'missing').' ledger='.$state.' write_attempts='.$hits.' order_headers='.$count.' port_creates='.($port->creates-$before).PHP_EOL;
           mysqli_report(MYSQLI_REPORT_OFF);
           $GLOBALS['wpdb']=new wpdb(DB_USER,DB_PASSWORD,DB_NAME,DB_HOST);$GLOBALS['wpdb']->set_prefix('qa_combo_');
-          ck('server acknowledged targeted Woo UPDATE and reply withheld',is_file($control.'/ack-withheld')&&!is_file($control.'/fault-error'));
+          ck('server acknowledged targeted Woo UPDATE/upsert and reply withheld',is_file($control.'/ack-withheld')&&!is_file($control.'/fault-error'));
           ck('no automatic SQL replay',$hits===1);
           ck('caller mysqli mode restored',$restored);
           ck('exactly one durable order header',$count===1);
@@ -556,15 +560,15 @@ jobs:
           ck('durable stock exactly expected',$stock===($stage==='stock'?4.0:5.0));
           $reduced=(int)$reader->query("SELECT COUNT(*) FROM qa_combo_woocommerce_order_itemmeta m JOIN qa_combo_woocommerce_order_items i ON i.order_item_id=m.order_item_id WHERE i.order_id=$id AND i.order_item_type='line_item' AND m.meta_key='_reduced_stock'")->fetch_row()[0];
           ck('interrupted reduction marker absent',$reduced===0);
-          echo "RECONCILE EVIDENCE stage=$stage status=".$header['status']." stock=$stock reduced_marker_count=$reduced\n";
+          echo "RECONCILE EVIDENCE statement=".file_get_contents($control.'/statement-kind')." stage=$stage status=".$header['status']." stock=$stock reduced_marker_count=$reduced\n";
           ck('interrupted operation no payment authorization',$result['state']==='RECONCILE_ONLY'&&$result['payment_authorized']===false);
           ck('durable uncertainty',$state==='UNCERTAIN');
           ck('retry never creates additional order',$replay['state']==='RECONCILE_ONLY'&&$port->creates===$before+1);
-          echo "NATIVE UPDATE FAULT $mode $stage $n PASS / 0 FAIL (target UPDATE ack loss; disposable database destroyed)\n";
+          echo "NATIVE UPDATE FAULT $mode $stage $n PASS / 0 FAIL (target UPDATE/upsert ack loss; disposable database destroyed)\n";
           PHP
           export QA_PROXY_DIR="$qa/proxy"
           php8.3 -l "$qa/r5/qa/test-statement-fault.php"
           python3 -m py_compile "$qa/insert-proxy.py"
           php8.3 "$qa/r5/qa/test-statement-fault.php" "$FAULT_MODE" | tee "$qa/statement-results.txt"
-          grep -Fx "NATIVE UPDATE FAULT $FAULT_MODE $FAULT_STAGE 11 PASS / 0 FAIL (target UPDATE ack loss; disposable database destroyed)" "$qa/statement-results.txt"
+          grep -Fx "NATIVE UPDATE FAULT $FAULT_MODE $FAULT_STAGE 11 PASS / 0 FAIL (target UPDATE/upsert ack loss; disposable database destroyed)" "$qa/statement-results.txt"
           echo 'UPDATE FAULT SCOPED PASS / NO DEPLOY'
