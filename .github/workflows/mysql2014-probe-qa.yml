@@ -1,0 +1,70 @@
+name: MySQL 2014 passive boundary signature isolated QA
+on:
+  push:
+    branches: ['qa/combo-mariadb-20261204']
+    paths: ['.github/workflows/mysql2014-probe-qa.yml']
+permissions:
+  contents: read
+jobs:
+  signatures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      mariadb:
+        image: mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-fixture-only
+          MARIADB_DATABASE: mysql2014_qa
+          MARIADB_USER: qa_user
+          MARIADB_PASSWORD: qa-disposable-only
+        ports:
+          - 33306:3306
+        options: --health-cmd="mariadb-admin ping --silent" --health-interval=5s --health-timeout=3s --health-retries=20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Distinguish unread result, pending multi result and transaction
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_REF:-} == refs/heads/qa/combo-mariadb-20261204 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql
+          qa=$(mktemp -d "$RUNNER_TEMP/mysql2014.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          cat > "$qa/signatures.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          if(PHP_SAPI!=='cli'||defined('ABSPATH')||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-mariadb-20261204')exit(77);
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          function conn():mysqli{
+            $d=new mysqli('127.0.0.1','qa_user','qa-disposable-only','mysql2014_qa',33306);
+            if(!str_starts_with($d->server_info,'10.6.28-MariaDB')||$d->query('SELECT DATABASE()')->fetch_row()[0]!=='mysql2014_qa')exit(77);
+            return $d;
+          }
+          $n=0;
+          function ck(string $name,bool $ok):void{global $n;if(!$ok)throw new RuntimeException($name);echo "PASS $name\n";++$n;}
+          function signature(mysqli $d):array{return ['errno'=>$d->errno,'more_results'=>$d->more_results(),'field_count'=>$d->field_count];}
+          function probe(mysqli $d):int {try{$r=$d->query('SELECT 1');if($r instanceof mysqli_result)$r->free();return 0;}catch(mysqli_sql_exception $e){return $e->getCode();}}
+          $d=conn();
+          ck('buffered result healthy',probe($d)===0);
+          $r=$d->query('SELECT 1 AS a,2 AS b UNION ALL SELECT 3,4',MYSQLI_USE_RESULT);
+          $before=signature($d);echo 'UNBUFFERED BEFORE '.json_encode($before).PHP_EOL;
+          ck('unread result passive errno zero, more results false',$before===['errno'=>0,'more_results'=>false,'field_count'=>2]);
+          ck('active probe exposes 2014',probe($d)===2014);
+          $r->free();ck('drained result recovers',probe($d)===0);
+          $d->close();$d=conn();
+          $d->multi_query('SELECT 1; SELECT 2');$r=$d->store_result();$r->free();
+          $before=signature($d);echo 'MULTI BEFORE '.json_encode($before).PHP_EOL;
+          ck('pending multi result flagged',$before['errno']===0&&$before['more_results']===true);
+          ck('pending multi result probe exposes 2014',probe($d)===2014);
+          while($d->more_results()&&$d->next_result()){$r=$d->store_result();if($r instanceof mysqli_result)$r->free();}
+          ck('drained multi result recovers',probe($d)===0);
+          $d->begin_transaction();try{ck('open transaction alone not 2014',probe($d)===0);}finally{$d->rollback();}
+          ck('transaction rollback healthy',probe($d)===0);
+          echo "MYSQL2014 SIGNATURE $n PASS / 0 FAIL (mechanism only; not production attribution)\n";
+          PHP
+          php8.3 -l "$qa/signatures.php"
+          php8.3 "$qa/signatures.php" | tee "$qa/result.txt"
+          grep -Fx 'MYSQL2014 SIGNATURE 9 PASS / 0 FAIL (mechanism only; not production attribution)' "$qa/result.txt"
