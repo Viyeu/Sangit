@@ -167,6 +167,8 @@ tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
 # Existing native fixture seeds the two synthetic products, not real store records.
 php8.3 "$qa/native-core/native.php" | tee "$qa/native-core-results.txt"
 grep -Fx 'NATIVE WP+WC 14 PASS / 0 FAIL (synthetic catalog and eligibility)' "$qa/native-core-results.txt"
+# Read-only fixture inventory after native pricing tests. Never create/repair real products here.
+php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local")exit(77);foreach([70538,70540] as $id){$p=wc_get_product($id);echo "QA INVENTORY ".$id." ".json_encode($p?["exists"=>true,"sku"=>$p->get_sku(),"status"=>$p->get_status(),"price"=>$p->get_price(),"stock"=>$p->get_stock_quantity(),"purchasable"=>$p->is_purchasable(),"in_stock"=>$p->is_in_stock()]:["exists"=>false]).PHP_EOL;}'
 mu="$QA_WP_ROOT/wp-content/mu-plugins"
 http="$mu/combo-p3b-http"
 mkdir "$http" "$qa/http-cache"
@@ -213,7 +215,12 @@ for mode in off nocache on; do
     sleep 1
   done
   [[ $ready == 1 ]] || { echo "HTTP bootstrap failed: $mode"; exit 1; }
-  "$qa/lifecycle-venv/bin/python" "$native/browser.py" "$mode" | tee "$qa/http-$mode-results.txt"
+  if ! "$qa/lifecycle-venv/bin/python" "$native/browser.py" "$mode" | tee "$qa/http-$mode-results.txt"; then
+    echo "Native HTTP fixture failed: $mode"
+    # Isolated fixture only: capture server errors and method/path/status, not cookie or POST headers.
+    grep -E 'PHP (Fatal error|Warning|Parse error)|Uncaught|Stack trace|thrown in|\[[1-5][0-9][0-9]\]: (GET|POST)' "$qa/http-$mode.log" | tail -60 | sed -E 's/\?[^ ]*/?[redacted]/g' || true
+    exit 1
+  fi
   kill "$server"; wait "$server" 2>/dev/null || true; server=''
 done
 grep -Fx 'NATIVE HTTP OFF 6 PASS / 0 FAIL' "$qa/http-off-results.txt"
