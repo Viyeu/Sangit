@@ -380,6 +380,10 @@ final class AISEOS_SEO_P2_Studio {
         if (defined('P3_SYNTHETIC_QA') && P3_SYNTHETIC_QA === true &&
             defined('AISEOS_P7_SYNTHETIC_QA') && AISEOS_P7_SYNTHETIC_QA === true &&
             defined('DB_NAME') && DB_NAME === 'p3qa' && defined('DB_HOST') && DB_HOST === '127.0.0.1:3306') {
+            require_once __DIR__.'/class-p4a-evidence-review.php';
+            require_once __DIR__.'/class-p4c-gsc-observation.php';
+            require_once __DIR__.'/class-p4d-claim-observation.php';
+            require_once __DIR__.'/class-p4e-review-queue.php';
             require_once __DIR__.'/class-p7a-decision.php';
             require_once __DIR__.'/class-p7b-presentation.php';
             require_once __DIR__.'/class-p7c-admin.php';
