@@ -1,0 +1,46 @@
+name: SEO P4A offline evidence QA
+on:
+  push:
+    branches: ['qa/seo-p4-evidence']
+    paths: ['qa/seo-p3/**', '.github/workflows/seo-p4a-evidence.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qa:
+    if: github.ref == 'refs/heads/qa/seo-p4-evidence'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, mbstring
+          coverage: none
+      - name: Pin exact source and test synthetic preview
+        working-directory: qa/seo-p3
+        run: |
+          sha256sum -c <<'EOF'
+          0ec37e76d2074a9b8e4ebd5df662e0d9471aa69dee13258da18d5db9e9a8fd9f  decision-preview.php
+          4e89409120008cd15774a004cbc497c56bdba8fd6bf1520a02b571624cdbfdab  evidence-preview.php
+          bc4b2b8667b3d185b9544e8447b46178e0fc5cd5d0e71e75d2cd1f94ec74dc2c  inventory-evidence.php
+          2f6491c3005be1406b6701b263c1a5f064ed70ff8ec9df2754b3ed24ebd957ac  pilot-entry.php
+          EOF
+          php -l p4a-evidence-review.php
+          php -l test-p4a-evidence.php
+          php test-p4a-evidence.php
+          sha256sum p4a-evidence-review.php test-p4a-evidence.php
+          php -l content-preview-controller.php
+          php -l test-content-preview-controller.php
+          php test-content-preview-controller.php
+          php test.php
+          php test-evidence.php
+          php test-provider-claims.php
+          sha256sum content-preview-controller.php test-content-preview-controller.php
