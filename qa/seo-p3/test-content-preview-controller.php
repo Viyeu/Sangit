@@ -8,7 +8,7 @@ require __DIR__.'/content-preview-controller.php';
 function check($ok,$name){if(!$ok){fwrite(STDERR,"FAIL $name\n");exit(1);}echo "PASS $name\n";}
 function run($method='POST',$body=null){return AISEOS_SEO_Content_Preview_Controller::dispatch($method,$body??['action'=>'aiseos_content_preview','_wpnonce'=>'valid']);}
 check(run()['http']===503,'missing dependency');
-class AISEOS_SEO_Content_Pilot_Preview {
+if (true) { class AISEOS_SEO_Content_Pilot_Preview {
     public static $mode='ok';
     public static function observe(): array {
         ++$GLOBALS['calls'];
@@ -25,7 +25,7 @@ class AISEOS_SEO_Content_Pilot_Preview {
         if(self::$mode==='facts')$r['rows'][0]['facts_verified']=true;
         return $r;
     }
-}
+} }
 check(run('GET')['http']===405,'GET denied');
 $GLOBALS['logged']=false;check(run()['http']===403,'anonymous denied');$GLOBALS['logged']=true;
 $GLOBALS['cap']=false;check(run()['http']===403,'capability denied');$GLOBALS['cap']=true;
