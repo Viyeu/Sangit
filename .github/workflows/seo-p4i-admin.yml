@@ -148,4 +148,34 @@ jobs:
           node test-p5e-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json" missing
           install -m 0600 claim-observed.json "$PRIVATE/claim-observed.json"
           node test-p5e-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json" drift
+          # Positive branch uses only a separately pinned synthetic archive and disposable reader copy.
+          kill "$SERVER_PID"
+          wait "$SERVER_PID" 2>/dev/null || true
+          sha256sum -c <<'EOF'
+          b2d73f2585fa8e1e31cb72e09b0eac2cdb733fe5418bdd2bef893b4e91cce046  p5f-synthetic-claim.json
+          EOF
+          python3 - "$PKG" <<'PY'
+          import pathlib, sys, hashlib
+          src=pathlib.Path('p5a-claim-source.php').read_bytes()
+          old=b'2478d04e43fb730bb5a3226a8093d02f8c8a520b0158bf96e283f9c534a89ba2'
+          new=b'b2d73f2585fa8e1e31cb72e09b0eac2cdb733fe5418bdd2bef893b4e91cce046'
+          assert src.count(old)==1
+          assert hashlib.sha256(src).hexdigest()=='d3b0a7b4fbd4d60de9ec99edc7ef109467b8df0b548675a33c85ce74e77417b6'
+          guard=b"if(!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||!defined('AISEOS_P5_SYNTHETIC_QA')||AISEOS_P5_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')exit;\n"
+          anchor=b"defined('ABSPATH') || exit;\n"
+          assert src.count(anchor)==1
+          variant=src.replace(old,new).replace(anchor,anchor+guard)
+          assert variant.replace(new,old).replace(guard,b'')==src
+          (pathlib.Path(sys.argv[1])/'class-p5a-claim-source.php').write_bytes(variant)
+          PY
+          install -m 0600 p5f-synthetic-claim.json "$PRIVATE/claim-observed.json"
+          php -d opcache.enable_cli=0 -S 127.0.0.1:8765 -t "$RUNNER_TEMP/wordpress" > "$RUNNER_TEMP/p3c-http.log" 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 20); do
+            if curl --silent --output /dev/null --max-time 2 http://127.0.0.1:8765/wp-login.php; then break; fi
+            sleep 1
+          done
+          kill -0 "$SERVER_PID"
+          node test-p5f-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json" matched-synthetic
+          sha256sum test-p5f-admin-http.mjs
           sha256sum test-p5e-admin-http.mjs
