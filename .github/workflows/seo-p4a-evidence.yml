@@ -49,6 +49,26 @@ jobs:
           php -l p5a-claim-source.php
           php -l test-p5a-claim-source.php
           php test-p5a-claim-source.php
+          php -l p5c-private-claim-store.php
+          php -l test-p5c-private-claim-store.php
+          P5C_DIR=$(mktemp -d /tmp/p5c-XXXXXXXX)
+          php test-p5c-private-claim-store.php "$P5C_DIR"
+          sha256sum p5c-private-claim-store.php test-p5c-private-claim-store.php
+          php -S 127.0.0.1:8766 -t "$P5C_DIR/public" > "$RUNNER_TEMP/p5c-http.log" 2>&1 &
+          P5C_PID=$!
+          trap 'kill "$P5C_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:8766/ > "$RUNNER_TEMP/p5c-health"; then break; fi
+            sleep 1
+          done
+          grep -Fx 'P5C QA public health' "$RUNNER_TEMP/p5c-health"
+          for path in /claim-observed.json /private/claim-observed.json; do
+            status=$(curl --silent --max-time 3 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:8766$path")
+            test "$status" = 404 || exit 1
+          done
+          echo 'P5C HTTP ISOLATION QA 2/2'
+          kill "$P5C_PID"
+          trap - EXIT
           sha256sum p5a-claim-source.php test-p5a-claim-source.php claim-observed.json
           php -l p4e-review-queue.php
           php -l test-p4e-review.php
