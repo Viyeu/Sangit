@@ -1,0 +1,246 @@
+name: SangIT R5 independent fault-worker QA
+on:
+  push:
+    branches: ['qa/combo-wp-preview-native-20261204']
+    paths: ['.github/workflows/combo-r5-independent-fault.yml']
+permissions:
+  contents: read
+jobs:
+  native-woo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mariadb:
+        image: mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-fixture-only
+          MARIADB_DATABASE: sangit_combo_qa
+          MARIADB_USER: sangit_combo_qa
+          MARIADB_PASSWORD: disposable-combo-qa-only
+        ports:
+          - 33306:3306
+        options: --health-cmd="mariadb-admin ping --silent" --health-interval=5s --health-timeout=3s --health-retries=20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact prior native fixtures on isolated MariaDB
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y php8.3-cli php8.3-mysql php8.3-mbstring php8.3-xml php8.3-curl php8.3-zip php8.3-apcu socat
+          sudo systemctl stop mysql.service || true
+          sudo mkdir -p /var/run/mysqld
+          [[ ! -e /var/run/mysqld/mysqld.sock ]] || exit 77
+          sudo socat UNIX-LISTEN:/var/run/mysqld/mysqld.sock,fork,mode=0777 TCP:127.0.0.1:33306 &
+          for i in {1..20}; do
+            [[ -S /var/run/mysqld/mysqld.sock ]] && break
+            sleep 1
+          done
+          php8.3 -r '$d=new mysqli("localhost","sangit_combo_qa","disposable-combo-qa-only","sangit_combo_qa",0,"/var/run/mysqld/mysqld.sock");if(!str_starts_with($d->server_info,"10.6.28-MariaDB")||$d->query("SELECT DATABASE()")->fetch_row()[0]!=="sangit_combo_qa"||(int)$d->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")->fetch_row()[0]!==0)exit(77);echo "PASS isolated MariaDB ".$d->server_info.PHP_EOL;'
+          [[ $(git hash-object qa/combo-p3b-016/run-p3b.sh) == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]]
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('qa/combo-p3b-016/run-p3b.sh')
+          s=p.read_text()
+          head=s[:s.index('base64 -d "$profile/payload.b64"')]
+          bootstrap=s[s.index('# Fresh WordPress/Woo'):s.index('# Test actual native WP')]
+          start=bootstrap.index('sudo systemctl start mysql.service')
+          stop=bootstrap.index('cat > "$QA_WP_ROOT/wp-config.php"')
+          bootstrap=bootstrap[:start]+'# MariaDB disposable service already provisioned; socket proxy verified above.\n'+bootstrap[stop:]
+          core='''mkdir "$qa/native-core"
+          base64 -d "$repo/qa/combo-wp-preview/payload.b64" > "$qa/native-core.tar.xz"
+          echo "95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  $qa/native-core.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
+          (cd "$qa/native-core"; sha256sum -c SHA256SUMS)
+          '''
+          core+='''native="$profile/native-http"
+          [[ $(git hash-object "$native/seed.php") == 121042ef2cf586d307f9d64a7c63701b8c26052f ]]
+          php8.3 "$native/seed.php" | tee "$qa/seed.txt"
+          grep -Fx 'HTTP FIXTURE SEED PASS' "$qa/seed.txt"
+          '''
+          tail=s[s.index('# Exact P4/P5 0.2.0 APCu native fork test.'):]
+          assert 'sudo systemctl start mysql.service' not in bootstrap
+          assert 'sangit_combo_qa' in bootstrap
+          assert "P4/P5 NATIVE CONCURRENCY AND GATEWAY QA PASS / NO DEPLOY" in tail
+          p.with_name('run-mariadb-derived.sh').write_text(head+bootstrap+core+tail)
+          PY
+          bash -n qa/combo-p3b-016/run-mariadb-derived.sh
+          # Extend only the derived QA runner after the existing native tests and cleanup.
+          cat >> qa/combo-p3b-016/run-mariadb-derived.sh <<'R4'
+          r4="$qa/r4"
+          mkdir "$r4"
+          base64 -d "$profile/p4p5/r4-qa-only.b64" > "$qa/r4.tar.xz"
+          echo "f12006b2e45026da7667b13ca1e0b92ef52fbbecedcad3a494bcab24b8ac22ff  $qa/r4.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/r4.tar.xz" -C "$r4"
+          cp -r "$p5/lib" "$r4/lib"
+          (cd "$r4"; sha256sum -c <<'SUM'
+          3f1462c595eb558cf62fcdbbeb6eceb33bb0512fd095bb2657facd0c9975b601  lib/business-policy.php
+          9fcf0c1bc50bfc81164e46615024bc3f7f2defe646bf71d653d81b52ee263963  lib/checkout-flow.php
+          5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2  lib/mysql-options.php
+          3cf64e812fa6be85b19d7e1b9a92f7bc5be7b7b109a6209100fe6f513d04be7b  lib/order-intent.php
+          8bb0ade29526b51fdee32fcd2a4d3f16ada9728e6be2244b231e2f78dcf76522  lib/quote.php
+          06aedcb2ca62bb2c1c5e5ac35a40eb5fea2067a0fcfc66cf900c821bb76bb7d8  lib/reservation.php
+          2aac71018d9fee81a8cecd12da07ba6bfaf21d0b1b3323baad88b487618f99dd  qa/coordinator-native-only.php
+          f18f9f76c5bb6f22e0e840448bf187adc7a72b604d4bb3118367557047f7f67c  qa/native-adapter.php
+          dcca5de0ad0e67f7cae5b9b7a4f41e20bdcf772e094a92087f7aa6b75042f598  qa/read-order-worker.php
+          4e98f372644a778d889685289a0146503c2f168ed28e6872e9ee9c0017071ad7  qa/test-native-adapter.php
+          8ce9973d114441cdfa5c825d92b5d025527dafe2991e202d3b1aa19a071eec5c  qa/woo-port.php
+          SUM
+          )
+          find "$r4/qa" -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            php8.3 "$r4/qa/test-native-adapter.php" "$mode" | tee "$qa/r4-$mode.txt"
+            grep -Fx "NATIVE R4 $mode 12 PASS / 0 FAIL (synthetic Woo CRUD, separate read worker, no payment)" "$qa/r4-$mode.txt"
+          done
+          R4
+          bash -n qa/combo-p3b-016/run-mariadb-derived.sh
+          cat >> qa/combo-p3b-016/run-mariadb-derived.sh <<'R5'
+          cat > "$r4/qa/r5-index.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-wp-preview-native-20261204')exit(77);
+          $root=realpath((string)getenv('QA_WP_ROOT'));$tmp=realpath((string)getenv('RUNNER_TEMP'));
+          if(!$root||!$tmp||!str_starts_with($root,$tmp.'/'))exit(77);
+          require $root.'/wp-load.php';require __DIR__.'/../lib/checkout-flow.php';require __DIR__.'/woo-port.php';
+          use SangIT\Combo\P4P5\NativeQA\Scope;
+          use Automattic\WooCommerce\Utilities\OrderUtil;
+          Scope::check();
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          function db():mysqli {
+              $d=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,'/var/run/mysqld/mysqld.sock');
+              if(!str_starts_with($d->server_info,'10.6.28-MariaDB')||$d->query('SELECT DATABASE()')->fetch_row()[0]!==DB_NAME)exit(77);
+              return $d;
+          }
+          // QA-only immutable operation fence; not a migration or a live adapter.
+          final class IdentityIndex {
+              public function __construct(private mysqli $db) {Scope::check();}
+              private static function hex(string $x):void {if(!preg_match('/\A[a-f0-9]{64}\z/D',$x))throw new RuntimeException('identity');}
+              public function claim(string $op,string $owner):bool {
+                  self::hex($op);self::hex($owner);
+                  $s=$this->db->prepare('INSERT INTO qa_combo_identity_r5(operation,owner,order_id) VALUES(?,?,NULL)');
+                  try {$s->bind_param('ss',$op,$owner);$s->execute();return $s->affected_rows===1;}catch(mysqli_sql_exception $e){if($e->getCode()===1062)return false;throw $e;}finally{$s->close();}
+              }
+              public function bind(string $op,string $owner,int $id):bool {
+                  self::hex($op);self::hex($owner);if($id<1)throw new RuntimeException('order_id');
+                  $s=$this->db->prepare('UPDATE qa_combo_identity_r5 SET order_id=? WHERE operation=? AND owner=? AND order_id IS NULL');
+                  try{$s->bind_param('iss',$id,$op,$owner);$s->execute();return $s->affected_rows===1;}finally{$s->close();}
+              }
+              public function lookup(string $op,string $owner):array {
+                  self::hex($op);self::hex($owner);
+                  $s=$this->db->prepare('SELECT owner,order_id FROM qa_combo_identity_r5 WHERE operation=?');
+                  try{$s->bind_param('s',$op);$s->execute();$r=$s->get_result()->fetch_assoc();}finally{$s->close();}
+                  if(!$r)return ['state'=>'ABSENT','id'=>0];
+                  if(!hash_equals($r['owner'],$owner))return ['state'=>'DENIED','id'=>0];
+                  if($r['order_id']===null)return ['state'=>'UNCERTAIN','id'=>0];
+                  $id=(int)$r['order_id'];if($id<1)throw new RuntimeException('corrupt');
+                  // No status filter; a missing/deleted order is a tombstone, not permission to create.
+                  $authority=OrderUtil::custom_orders_table_usage_is_enabled()?'SELECT type,status FROM qa_combo_wc_orders WHERE id=?':'SELECT post_type AS type,post_status AS status FROM qa_combo_posts WHERE ID=?';
+                  $q=$this->db->prepare($authority);
+                  try{$q->bind_param('i',$id);$q->execute();$raw=$q->get_result()->fetch_assoc();}finally{$q->close();}
+                  if(!$raw)return ['state'=>'TOMBSTONE','id'=>$id];
+                  if($raw['type']!=='shop_order')return ['state'=>'MISMATCH','id'=>$id];
+                  if(in_array($raw['status'],['trash','wc-trash'],true))return ['state'=>'TRASH','id'=>$id];
+                  $o=wc_get_order($id);
+                  if(!$o instanceof WC_Order)return ['state'=>'UNREADABLE','id'=>$id];
+                  if($o->get_created_via()!=='sangit-combo-r5-qa'||$o->get_meta('_sangit_combo_r5_operation',true)!==$op||$o->get_meta('_sangit_combo_r5_owner',true)!==$owner)return ['state'=>'MISMATCH','id'=>$id];
+                  return ['state'=>'FOUND','id'=>$id,'status'=>$o->get_status()];
+              }
+          }
+          $mode=$argv[1]??'';if(!in_array($mode,['legacy','hpos'],true)||OrderUtil::custom_orders_table_usage_is_enabled()!==($mode==='hpos')||wp_using_ext_object_cache()===true)exit(77);
+          if(($argv[2]??'')==='read'){
+              $v=(new IdentityIndex(db()))->lookup($argv[3],$argv[4]);echo json_encode($v,JSON_THROW_ON_ERROR);exit(0);
+          }
+          if(($argv[2]??'')==='fault'){
+              $op=$argv[3]??'';$owner=$argv[4]??'';$killer=db();
+              if((new IdentityIndex($killer))->lookup($op,$owner)['state']!=='UNCERTAIN'||count(wc_get_orders(['limit'=>1,'return'=>'ids']))!==0)exit(77);
+              add_filter('pre_wp_mail','__return_true',PHP_INT_MAX);
+              add_filter('woocommerce_webhook_should_deliver','__return_false',PHP_INT_MAX);
+              $o=new WC_Order();$o->set_created_via('sangit-combo-r5-qa');$o->set_currency('VND');$o->set_status('pending');$o->add_meta_data('_sangit_combo_r5_operation',$op,true);$o->add_meta_data('_sangit_combo_r5_owner',$owner,true);$id=$o->save();
+              if($id<1)exit(77);
+              $victim=$GLOBALS['wpdb']->dbh;if(!$victim instanceof mysqli)exit(77);
+              $killer->query('KILL CONNECTION '.(int)$victim->thread_id);
+              $lost=false;try{$victim->query('SELECT 1');}catch(mysqli_sql_exception $e){$lost=in_array($e->getCode(),[2006,2013,2055],true);}
+              if(!$lost)exit(78);
+              // Diagnostic receipt only: deliberately never a successful checkout response.
+              echo "FAULT_AFTER_NATIVE_SAVE $id CONNECTION_LOST\n";
+              exit(75);
+          }
+          if(count(wc_get_orders(['limit'=>1,'return'=>'ids']))!==0)exit(77);
+          add_filter('pre_wp_mail','__return_true',PHP_INT_MAX);
+          add_filter('woocommerce_webhook_should_deliver','__return_false',PHP_INT_MAX);
+          $db=db();$db->query("CREATE TABLE IF NOT EXISTS qa_combo_identity_r5 (operation CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,owner CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,order_id BIGINT UNSIGNED NULL UNIQUE) ENGINE=InnoDB");
+          $index=new IdentityIndex($db);$n=0;
+          function ck(string $s,bool $b):void{global $n;if(!$b)throw new RuntimeException($s);++$n;echo "PASS $s\n";}
+          function h(string $s):string{return hash('sha256',$s);}
+          $owner=h('qa-owner-'.$mode);$op=h('qa-op-'.$mode);$other=h('qa-other-'.$mode);
+          function readFresh(string $mode,string $op,string $owner):array {
+              $p=proc_open([PHP_BINARY,__FILE__,$mode,'read',$op,$owner],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
+              if(!is_resource($p))throw new RuntimeException('reader');
+              fclose($pipes[0]);$out=stream_get_contents($pipes[1],8193);$err=stream_get_contents($pipes[2],8193);fclose($pipes[1]);fclose($pipes[2]);
+              if(proc_close($p)!==0||$err!==''||strlen($out)>8192)throw new RuntimeException('reader_failed');
+              return json_decode($out,true,16,JSON_THROW_ON_ERROR);
+          }
+          $keys=$db->query("SHOW INDEX FROM qa_combo_identity_r5 WHERE Key_name='PRIMARY'")->fetch_all(MYSQLI_ASSOC);
+          ck('operation full unique primary key',count($keys)===1&&$keys[0]['Column_name']==='operation'&&(int)$keys[0]['Non_unique']===0&&$keys[0]['Sub_part']===null);
+          ck('fresh absent',readFresh($mode,$op,$owner)['state']==='ABSENT');
+          ck('claim once',$index->claim($op,$owner)&&!$index->claim($op,$owner));
+          $ex=$db->query("EXPLAIN SELECT owner,order_id FROM qa_combo_identity_r5 WHERE operation='$op'")->fetch_assoc();
+          echo 'EXPLAIN populated operation key='.($ex['key']??'null').' type='.($ex['type']??'null').PHP_EOL;
+          ck('operation indexed populated lookup',($ex['key']??null)==='PRIMARY'&&in_array($ex['type']??null,['const','ref','eq_ref'],true));
+          ck('foreign denied',readFresh($mode,$op,$other)['state']==='DENIED');
+          ck('unbound claim fails closed',readFresh($mode,$op,$owner)['state']==='UNCERTAIN');
+          // Woo CRUD only, synthetic records, no actual order checkout, stock or payment.
+          $o=new WC_Order();$o->set_created_via('sangit-combo-r5-qa');$o->set_currency('VND');$o->set_status('pending');$o->set_customer_id(0);$o->add_meta_data('_sangit_combo_r5_operation',$op,true);$o->add_meta_data('_sangit_combo_r5_owner',$owner,true);$id=$o->save();
+          ck('one native save',$id>0);
+          ck('unbound durable order never auto-retries',readFresh($mode,$op,$owner)['state']==='UNCERTAIN'&&!$index->claim($op,$owner));
+          ck('bind immutable',$index->bind($op,$owner,$id)&&!$index->bind($op,$owner,$id+1));
+          ck('read by exact id',readFresh($mode,$op,$owner)===['state'=>'FOUND','id'=>$id,'status'=>'pending']);
+          foreach(['on-hold','processing','completed','failed','cancelled','refunded'] as $status){$o->set_status($status);$o->save();$v=readFresh($mode,$op,$owner);ck('read status '.$status,$v['state']==='FOUND'&&$v['id']===$id&&$v['status']===$status);}
+          // Identity mismatch must never expose a successful replay.
+          $o->update_meta_data('_sangit_combo_r5_owner',$other);$o->save();
+          ck('metadata mismatch fails closed',readFresh($mode,$op,$owner)['state']==='MISMATCH');
+          $o->update_meta_data('_sangit_combo_r5_owner',$owner);$o->save();
+          $o->delete(false);$v=readFresh($mode,$op,$owner);
+          ck('trash retains fence',$v['state']==='TRASH'&&$v['id']===$id&&!$index->claim($op,$owner));
+          // WC_Data::delete(false) sets the original object's id to zero even for trash.
+          // Rehydrate by saved primary key and independently revalidate synthetic ownership.
+          if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
+          $trashed=new WC_Order($id);
+          if($trashed->get_id()!==$id||$trashed->get_created_via()!=='sangit-combo-r5-qa'||$trashed->get_meta('_sangit_combo_r5_operation',true)!==$op||$trashed->get_meta('_sangit_combo_r5_owner',true)!==$owner)exit(77);
+          $trashed->delete(true);
+          ck('delete retains tombstone',readFresh($mode,$op,$owner)['state']==='TOMBSTONE'&&!$index->claim($op,$owner));
+          // The faulting WP process is disposable and isolated from the verifier.
+          $op2=h('qa-disconnect-'.$mode);ck('disconnect fence claimed',$index->claim($op2,$owner));
+          $p=proc_open([PHP_BINARY,__FILE__,$mode,'fault',$op2,$owner],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
+          if(!is_resource($p))exit(77);fclose($pipes[0]);
+          $out=stream_get_contents($pipes[1],8193);$err=stream_get_contents($pipes[2],65537);
+          fclose($pipes[1]);fclose($pipes[2]);$exit=proc_close($p);
+          $matched=preg_match('/\AFAULT_AFTER_NATIVE_SAVE ([1-9][0-9]*) CONNECTION_LOST\n\z/D',$out,$m)===1;
+          ck('actual Woo save then disconnect reported by child',$matched);
+          ck('fault process not successful',$exit===75||($exit===255&&str_contains($err,'MySQL server has gone away')&&str_contains($err,'shutdown')));
+          echo 'FAULT CHILD exit='.$exit.' shutdown_error='.($exit===255?'observed':'not_observed').PHP_EOL;
+          $id2=(int)$m[1];
+          ck('independent reader denies retry after lost connection',readFresh($mode,$op2,$owner)['state']==='UNCERTAIN'&&!$index->claim($op2,$owner));
+          // Inspect persisted order with a healthy independent connection; no bind from a client receipt.
+          if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
+          $saved=wc_get_order($id2);
+          ck('durable exact synthetic order after failure',$saved instanceof WC_Order&&$saved->get_created_via()==='sangit-combo-r5-qa'&&$saved->get_meta('_sangit_combo_r5_operation',true)===$op2&&$saved->get_meta('_sangit_combo_r5_owner',true)===$owner);
+          $ids=wc_get_orders(['limit'=>3,'return'=>'ids','type'=>'shop_order','status'=>array_keys(wc_get_order_statuses())]);
+          ck('only one saved order',is_array($ids)&&count($ids)===1&&(int)$ids[0]===$id2);
+          $saved->delete(true);
+          ck('isolated cleanup',!wc_get_order($id2)&&readFresh($mode,$op2,$owner)['state']==='UNCERTAIN'&&!$index->claim($op2,$owner));
+          echo "R5 IDENTITY $mode $n PASS / 0 FAIL (index prototype, native CRUD post-save disconnect; not commit-ack loss)\n";
+          PHP
+          php8.3 -l "$r4/qa/r5-index.php"
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            timeout 120s php8.3 "$r4/qa/r5-index.php" "$mode" | tee "$qa/r5-$mode.txt"
+            grep -E "^R5 IDENTITY $mode [0-9]+ PASS / 0 FAIL " "$qa/r5-$mode.txt"
+          done
+          R5
+          bash -n qa/combo-p3b-016/run-mariadb-derived.sh
+          bash qa/combo-p3b-016/run-mariadb-derived.sh
