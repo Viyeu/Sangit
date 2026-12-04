@@ -8,3 +8,6 @@ p10a-feedback.php SHAb79546bb01535ca12811d262a7e1bffbeb25d4b88f6f2fd544c20cbcf99
 
 ## Verification
 CI47302245248 commit70454d0afd10b216a88b002386c6fbad2efbce41. PHP7.4/8.4 each P9A15/15 + P10A32/32 observed; PHP8.3 final log acceptance pending at documentation checkpoint. P4–P8 cumulative2489/2489; prior regressions not counted twice. QA samples are not a full live SEO agent. Retain SERVER ALIAS independent verification and PRIVATE STORAGE live release BLOCKED despite provider attestation; live transport, trusted producer, restored-backup replay, real evidence/semantic/fact/demand and all previous WARN/BLOCKED. Safe Content STOPPED. No production runtime/database/Cron/OAuth/permission/MCP change. Production STATUS currently records P8A/B; later QA acceptance requires separate scoped checkpoint.
+
+## CI acceptance
+CI47302245248 SUCCESS3/3, PHP7.4/8.3/8.4 each P9A15/15 + P10A32/32, exact SHA matched all logs. P9A45/45, P10A96/96; P4–P10A cumulative2630/2630 distinct assertions. Node20 WARN retained. Rehearsal only; live execution/feedback remain BLOCKED. No runtime changes.
