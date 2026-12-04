@@ -53,6 +53,8 @@ jobs:
           define('WP_HTTP_BLOCK_EXTERNAL',true);
           define('WP_DEBUG',false);
           define('P3_SYNTHETIC_QA',true);
+          define('NONCE_KEY','synthetic-ci-only-nonce-key-distinct-fixture-value');
+          define('NONCE_SALT','synthetic-ci-only-nonce-salt-distinct-fixture-value');
           $table_prefix='wp_';
           if(!defined('ABSPATH'))define('ABSPATH',__DIR__.'/');
           require_once ABSPATH.'wp-settings.php';
