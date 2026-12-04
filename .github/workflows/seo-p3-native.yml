@@ -67,5 +67,6 @@ jobs:
           echo '0ec37e76d2074a9b8e4ebd5df662e0d9471aa69dee13258da18d5db9e9a8fd9f  decision-preview.php' | sha256sum -c -
           php -l native-extracted.php
           php -l test-native.php
+          php -l pilot-entry.php
           php test-native.php "$RUNNER_TEMP/wordpress"
-          sha256sum inventory-evidence.php evidence-preview.php decision-preview.php native-extracted.php test-native.php
+          sha256sum inventory-evidence.php evidence-preview.php decision-preview.php native-extracted.php test-native.php pilot-entry.php
