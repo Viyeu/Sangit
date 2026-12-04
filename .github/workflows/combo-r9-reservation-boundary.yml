@@ -1,0 +1,201 @@
+name: SangIT R9 native reservation expiry and multi-SKU boundary QA
+on:
+  push:
+    branches: ['qa/combo-wp-preview-native-20261204']
+    paths: ['.github/workflows/combo-r9-reservation-boundary.yml']
+permissions:
+  contents: read
+jobs:
+  native-maria-woo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [legacy, hpos]
+    env:
+      QA_ORDER_MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: MariaDB exact fixture replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP ]] || exit 77
+          repo=$PWD
+          profile="$repo/qa/combo-p3b-016"
+          [[ $(git hash-object "$profile/run-p3b.sh") == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-apcu
+          qa=$(mktemp -d "$RUNNER_TEMP/combo-maria-wc.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          # Fresh WordPress/Woo, never a copy of a live database or wp-config.
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://wordpress.org/latest.tar.gz -o "$qa/wp.tar.gz"
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$qa/woo.zip"
+          (cd "$qa"; sha256sum -c <<'SUM'
+          053857d980eaee8702c617c685948becb9be2523ba0dcbc98e4dbb2300367c79  wp.tar.gz
+          1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  woo.zip
+          SUM
+          )
+          tar -xzf "$qa/wp.tar.gz" -C "$qa"
+          unzip -q "$qa/woo.zip" -d "$qa/wordpress/wp-content/plugins"
+          export QA_WP_ROOT="$qa/wordpress" WP_ENVIRONMENT_TYPE=local
+          # Fresh MariaDB container only; exact socket expected by the already-tested fixture.
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          sudo systemctl stop mysql.service
+          [[ ! -S /var/run/mysqld/mysqld.sock ]] || exit 77
+          sudo install -d -m 0777 /var/run/mysqld
+          image='mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760'
+          container=sangit-combo-maria-qa
+          ! docker inspect "$container" >/dev/null 2>&1 || exit 77
+          docker run -d --name "$container" --network none -e MARIADB_ROOT_PASSWORD=synthetic-fixture-only -v /var/run/mysqld:/var/run/mysqld "$image"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$qa"' EXIT
+          socket=/var/run/mysqld/mysqld.sock
+          db=(docker exec -i -e MYSQL_PWD=synthetic-fixture-only "$container" mariadb -uroot --protocol=socket --socket="$socket")
+          ready=0
+          for i in {1..60}; do
+            if docker exec "$container" sh -c '[ "$(cat /proc/1/comm)" = mariadbd ]' >/dev/null 2>&1 && [[ -S $socket ]] && "${db[@]}" -Nse "SELECT VERSION()" 2>/dev/null | grep -q '^10\.6\.28-MariaDB'; then ready=1; break; fi
+            sleep 1
+          done
+          [[ $ready == 1 ]] || { docker logs "$container"; exit 1; }
+          "${db[@]}" -Nse "SELECT VERSION()"
+          [[ $("${db[@]}" -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='sangit_combo_qa'") == 0 ]] || exit 77
+          "${db[@]}" <<'SQL'
+          CREATE DATABASE sangit_combo_qa;
+          CREATE USER 'sangit_combo_qa'@'localhost' IDENTIFIED BY 'disposable-combo-qa-only';
+          GRANT ALL PRIVILEGES ON sangit_combo_qa.* TO 'sangit_combo_qa'@'localhost';
+          SQL
+          cat > "$QA_WP_ROOT/wp-config.php" <<'PHP'
+          <?php
+          define('DB_NAME','sangit_combo_qa');
+          define('DB_USER','sangit_combo_qa');
+          define('DB_PASSWORD','disposable-combo-qa-only');
+          define('DB_HOST','localhost:/var/run/mysqld/mysqld.sock');
+          define('DB_CHARSET','utf8mb4');
+          define('DB_COLLATE','');
+          define('WP_HOME','http://combo-qa.invalid');
+          define('WP_SITEURL',WP_HOME);
+          define('WP_HTTP_BLOCK_EXTERNAL',true);
+          define('DISABLE_WP_CRON',true);
+          define('AUTOMATIC_UPDATER_DISABLED',true);
+          define('WP_DEBUG',false);
+          $table_prefix='qa_combo_';
+          if (!defined('ABSPATH')) define('ABSPATH',__DIR__.'/');
+          require_once ABSPATH.'wp-settings.php';
+          PHP
+          mkdir "$QA_WP_ROOT/wp-content/mu-plugins"
+          cat > "$QA_WP_ROOT/wp-content/mu-plugins/qa-no-mail.php" <<'PHP'
+          <?php
+          if (DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local') exit(77);
+          add_filter('pre_wp_mail','__return_true');
+          PHP
+          php8.3 -r 'define("WP_INSTALLING",true);require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||get_bloginfo("version")!=="7.1.5"||is_blog_installed())exit(77);require_once ABSPATH."wp-admin/includes/upgrade.php";wp_install("Combo isolated QA","qa_admin","qa@example.invalid",false,"","qa-disposable-password");wp_installing(false);update_option("woocommerce_currency","VND");update_option("woocommerce_calc_taxes","no");update_option("woocommerce_manage_stock","yes");require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("woocommerce/woocommerce.php");if(is_wp_error($e))throw new RuntimeException($e->get_error_message());echo "PASS disposable bootstrap\n";'
+          
+          mkdir "$qa/native-core"
+          base64 -d "$repo/qa/combo-wp-preview/payload.b64" > "$qa/native-core.tar.xz"
+          echo '95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  '"$qa/native-core.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
+          (cd "$qa/native-core"; sha256sum -c SHA256SUMS)
+          
+          native="$profile/native-http"
+          [[ $(git hash-object "$native/seed.php") == 121042ef2cf586d307f9d64a7c63701b8c26052f ]]
+          php8.3 "$native/seed.php" | tee "$qa/seed.txt"
+          grep -Fx 'HTTP FIXTURE SEED PASS' "$qa/seed.txt"
+          # Native Woo fixture. No production traffic, no payment, no inventory compensation.
+          mkdir "$qa/r9"
+          export QA_R9_DIR="$qa/r9"
+          cat > "$qa/r9/common.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-wp-preview-native-20261204')exit(77);
+          $root=realpath((string)getenv('QA_WP_ROOT'));$tmp=realpath((string)getenv('RUNNER_TEMP'));$dir=realpath((string)getenv('QA_R9_DIR'));
+          if(!$root||!$tmp||!$dir||!str_starts_with($root,$tmp.'/')||!str_starts_with($dir,$tmp.'/'))exit(77);
+          require $root.'/wp-load.php';
+          if(DB_NAME!=='sangit_combo_qa'||DB_HOST!=='localhost:/var/run/mysqld/mysqld.sock'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local'||WC_VERSION!=='11.3.1'||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON)exit(77);
+          $mode=getenv('QA_ORDER_MODE');
+          if(!in_array($mode,['legacy','hpos'],true))exit(77);
+          function conn():mysqli{
+              $d=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,'/var/run/mysqld/mysqld.sock');
+              if($d->query('SELECT DATABASE()')->fetch_row()[0]!==DB_NAME||!str_starts_with($d->server_info,'10.6.28-MariaDB'))exit(77);
+              return $d;
+          }
+          function stock(mysqli $d,int $id):float {
+              if(!in_array($id,[70538,70540],true))exit(77);
+              $r=$d->query("SELECT meta_value FROM qa_combo_postmeta WHERE post_id=$id AND meta_key='_stock'")->fetch_all(MYSQLI_ASSOC);
+              if(count($r)!==1||!is_numeric($r[0]['meta_value']))throw new RuntimeException('stock_row');
+              return (float)$r[0]['meta_value'];
+          }
+          function ck(string $label,bool $ok):void{global $n;if(!$ok)throw new RuntimeException($label);++$n;echo "PASS $label\n";}
+          function waitfile(string $path):void{for($i=0;$i<300;$i++){clearstatcache(true,$path);if(is_file($path))return;usleep(50000);}throw new RuntimeException('barrier_timeout');}
+          function fixtureProduct(int $id):WC_Product {
+              $p=wc_get_product($id);
+              $sku=$id===70538?'QC-12IU36A':'GC-18IS33';
+              if(!$p||$p->get_sku()!==$sku||!$p->managing_stock()||$p->backorders_allowed())exit(77);
+              return $p;
+          }
+          PHP
+          cat > "$qa/r9/boundary.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          require __DIR__.'/common.php';
+          use Automattic\WooCommerce\Checkout\Helpers\ReserveStock;
+          use Automattic\WooCommerce\Checkout\Helpers\ReserveStockException;
+          mysqli_report(MYSQLI_REPORT_OFF);
+          if(count(wc_get_orders(['limit'=>1,'return'=>'ids']))!==0)exit(77);
+          update_option('woocommerce_custom_orders_table_data_sync_enabled','no');
+          update_option('woocommerce_custom_orders_table_enabled',$mode==='hpos'?'yes':'no');
+          if(\Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled()!==($mode==='hpos'))exit(77);
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          $n=0;$d=conn();$res=new ReserveStock();$a=fixtureProduct(70538);$b=fixtureProduct(70540);
+          function freshOrder(array $lines):WC_Order {
+              $o=new WC_Order();$o->set_created_via('sangit-r9-reservation-boundary-qa');$o->set_status('pending');$o->set_currency('VND');
+              foreach($lines as [$p,$qty])$o->add_product($p,$qty);
+              if($o->save()<1)throw new RuntimeException('fixture_order');return $o;
+          }
+          function heldRows(mysqli $d,int $id):array{
+              return $d->query("SELECT product_id,stock_quantity,expires>NOW() AS active FROM qa_combo_wc_reserved_stock WHERE order_id=$id ORDER BY product_id LIMIT 4")->fetch_all(MYSQLI_ASSOC);
+          }
+          function denied(ReserveStock $r,WC_Order $o):bool {
+              try{$r->reserve_stock_for_order($o,10);return false;}catch(ReserveStockException $e){return true;}
+          }
+          ck('exact initial physical fixture stock',stock($d,70538)===5.0&&stock($d,70540)===5.0);
+          $first=freshOrder([[$b,5]]);$res->reserve_stock_for_order($first,10);
+          $rows=heldRows($d,$first->get_id());
+          ck('SKU B all units actively held',count($rows)===1&&(int)$rows[0]['product_id']===70540&&(float)$rows[0]['stock_quantity']===5.0&&(int)$rows[0]['active']===1);
+          $multi=freshOrder([[$b,1],[$a,1]]);
+          ck('multi-SKU hold denied on unavailable second SKU',denied($res,$multi));
+          ck('failed multi-SKU leaves no partial hold',heldRows($d,$multi->get_id())===[]);
+          ck('other order hold remains intact',heldRows($d,$first->get_id())===$rows);
+          ck('physical stock unchanged by failed hold',stock($d,70538)===5.0&&stock($d,70540)===5.0);
+          $next=freshOrder([[$b,5]]);
+          ck('active hold blocks competing order',denied($res,$next));
+          ck('no hold attached to denied order',heldRows($d,$next->get_id())===[]);
+          $id=$first->get_id();
+          // Isolated fixture expiry simulation only: alter timestamp of this exact synthetic hold.
+          $d->query("UPDATE qa_combo_wc_reserved_stock SET expires=NOW()-INTERVAL 1 SECOND WHERE order_id=$id AND product_id=70540");
+          ck('fixture hold expired',$d->affected_rows===1&&(int)heldRows($d,$id)[0]['active']===0);
+          ck('expired hold excluded by native read',(float)$res->get_reserved_stock($b)===0.0);
+          $res->reserve_stock_for_order($next,10);
+          $rows=heldRows($d,$next->get_id());
+          ck('new competing order obtains active hold',count($rows)===1&&(int)$rows[0]['active']===1&&(float)$rows[0]['stock_quantity']===5.0);
+          ck('old expired order cannot reserve again',denied($res,$first));
+          ck('new hold survives old order denial',heldRows($d,$next->get_id())===$rows);
+          ck('all holds leave physical stock unchanged',stock($d,70540)===5.0);
+          // Reproduce limitation of a native writer that does not consult active reservations.
+          $p=fixtureProduct(70540);
+          $new=wc_update_product_stock($p,1,'decrease');
+          ck('native direct writer executes despite active hold',!is_wp_error($new)&&(float)$new===4.0&&stock($d,70540)===4.0);
+          ck('active hold remains larger than physical stock',(float)$res->get_reserved_stock($p)===5.0&&heldRows($d,$next->get_id())===$rows);
+          ck('deficit visible but no automatic compensation',stock($d,70540)-(float)$res->get_reserved_stock($p)===-1.0);
+          $orders=wc_get_orders(['limit'=>5,'return'=>'objects']);
+          ck('all three fixture orders remain unpaid',count($orders)===3&&count(array_filter($orders,static fn($o)=>$o->get_created_via()==='sangit-r9-reservation-boundary-qa'&&$o->has_status('pending')&&!$o->is_paid()))===3);
+          echo "NATIVE RESERVATION BOUNDARY $mode $n PASS / 0 FAIL (includes direct-writer deficit reproduction; no production acceptance)\n";
+          // No stock restore, no payment, no cancellation; disposable DB destroyed.
+          PHP
+          php8.3 -l "$qa/r9/boundary.php"
+          php8.3 "$qa/r9/boundary.php" | tee "$qa/r9-boundary.txt"
+          grep -Fx "NATIVE RESERVATION BOUNDARY $QA_ORDER_MODE 18 PASS / 0 FAIL (includes direct-writer deficit reproduction; no production acceptance)" "$qa/r9-boundary.txt"
+          echo 'R9 RESERVATION BOUNDARY SCOPED PASS / NO DEPLOY'
