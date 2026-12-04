@@ -1,0 +1,19 @@
+name: SangIT QA environment
+on:
+  push:
+    branches: ['qa/**']
+    paths:
+      - '.github/workflows/sangit-qa-environment.yml'
+      - 'qa/runner/**'
+permissions:
+  contents: read
+jobs:
+  environment:
+    if: startsWith(github.ref, 'refs/heads/qa/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash qa/runner/environment-smoke.sh
