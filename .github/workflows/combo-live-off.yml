@@ -1,10 +1,10 @@
-name: SangIT Combo Live OFF QA
+name: SangIT Combo Live OFF QA V2
 on:
   push:
     branches: ['qa/combo-wp-preview-native-20261204']
     paths:
       - '.github/workflows/combo-live-off.yml'
-      - 'qa/combo-live-off/**'
+      - 'qa/combo-live-off-v2/**'
 permissions:
   contents: read
 jobs:
@@ -16,9 +16,9 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          echo '81e2a706cc307189de86b67409158abf57b369c13c920ec30d6f95bfebff9bf0  qa/combo-live-off/live_off.py' | sha256sum -c -
+          echo '5daf65c4e6c78c8e383d67e8b995e64d1a8e3d2cb9c2eb2da24bcb08568451a4  qa/combo-live-off-v2/live_off.py' | sha256sum -c -
           python3 -m venv "$RUNNER_TEMP/qa-venv"
           source "$RUNNER_TEMP/qa-venv/bin/activate"
           pip install playwright==1.56.0
           export QA_CHROME=$(command -v google-chrome || command -v chromium)
-          python qa/combo-live-off/live_off.py
+          python qa/combo-live-off-v2/live_off.py
