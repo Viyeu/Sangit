@@ -36,6 +36,10 @@ jobs:
           php -l p4a-evidence-review.php
           php -l test-p4a-evidence.php
           php test-p4a-evidence.php
+          php -l p4c-gsc-observation.php
+          php -l test-p4c-gsc.php
+          php test-p4c-gsc.php
+          sha256sum p4c-gsc-observation.php test-p4c-gsc.php
           sha256sum p4a-evidence-review.php test-p4a-evidence.php
           php -l content-preview-controller.php
           php -l test-content-preview-controller.php
