@@ -114,3 +114,38 @@ jobs:
           kill -0 "$SERVER_PID"
           node test-p3d-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
           node test-p4i-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          # Switch only disposable QA server files after baseline regression.
+          kill "$SERVER_PID"
+          wait "$SERVER_PID" 2>/dev/null || true
+          sha256sum -c <<'EOF'
+          f24fbb17dde05563554ef75c5a4f9c316bf3c69759392573410dd7da4fdbe23a  p5e-entry-candidate.php
+          ac940dccc65a96e6c4f78cb65014e93247d3e41240d379c290d1058e506abd8a  p5e-claim-review.php
+          d3b0a7b4fbd4d60de9ec99edc7ef109467b8df0b548675a33c85ce74e77417b6  p5a-claim-source.php
+          9d8e1d5148e027ec60c156fc1532dd3daa7142ebd5e33ca1e7f5d56b3ced7d0c  p5c-private-claim-store.php
+          2478d04e43fb730bb5a3226a8093d02f8c8a520b0158bf96e283f9c534a89ba2  claim-observed.json
+          EOF
+          PKG="$RUNNER_TEMP/wordpress/wp-content/mu-plugins/p3c-fixture"
+          PRIVATE="$RUNNER_TEMP/p5e-private"
+          mkdir -m 0700 "$PRIVATE"
+          cp p5e-entry-candidate.php "$PKG/class-p4h-read-only-entry.php"
+          for src in p5a-claim-source.php p5c-private-claim-store.php p5e-claim-review.php; do
+            cp "$src" "$PKG/class-$src"
+          done
+          cat > "$RUNNER_TEMP/wordpress/wp-content/mu-plugins/p5e-qa-config.php" <<'PHP'
+          <?php
+          if(!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')exit;
+          define('AISEOS_P5_SYNTHETIC_QA',true);
+          define('AISEOS_P5_QA_PRIVATE_ROOT',dirname(rtrim(ABSPATH,'/')).'/p5e-private');
+          define('AISEOS_P5_QA_WEBROOT',realpath(ABSPATH));
+          PHP
+          php -d opcache.enable_cli=0 -S 127.0.0.1:8765 -t "$RUNNER_TEMP/wordpress" > "$RUNNER_TEMP/p3c-http.log" 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 20); do
+            if curl --silent --output /dev/null --max-time 2 http://127.0.0.1:8765/wp-login.php; then break; fi
+            sleep 1
+          done
+          kill -0 "$SERVER_PID"
+          node test-p5e-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json" missing
+          install -m 0600 claim-observed.json "$PRIVATE/claim-observed.json"
+          node test-p5e-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json" drift
+          sha256sum test-p5e-admin-http.mjs
