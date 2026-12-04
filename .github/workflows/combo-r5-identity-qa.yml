@@ -138,8 +138,14 @@ jobs:
                   if($r['order_id']===null)return ['state'=>'UNCERTAIN','id'=>0];
                   $id=(int)$r['order_id'];if($id<1)throw new RuntimeException('corrupt');
                   // No status filter; a missing/deleted order is a tombstone, not permission to create.
+                  $authority=OrderUtil::custom_orders_table_usage_is_enabled()?'SELECT type,status FROM qa_combo_wc_orders WHERE id=?':'SELECT post_type AS type,post_status AS status FROM qa_combo_posts WHERE ID=?';
+                  $q=$this->db->prepare($authority);
+                  try{$q->bind_param('i',$id);$q->execute();$raw=$q->get_result()->fetch_assoc();}finally{$q->close();}
+                  if(!$raw)return ['state'=>'TOMBSTONE','id'=>$id];
+                  if($raw['type']!=='shop_order')return ['state'=>'MISMATCH','id'=>$id];
+                  if(in_array($raw['status'],['trash','wc-trash'],true))return ['state'=>'TRASH','id'=>$id];
                   $o=wc_get_order($id);
-                  if(!$o instanceof WC_Order)return ['state'=>'TOMBSTONE','id'=>$id];
+                  if(!$o instanceof WC_Order)return ['state'=>'UNREADABLE','id'=>$id];
                   if($o->get_created_via()!=='sangit-combo-r5-qa'||$o->get_meta('_sangit_combo_r5_operation',true)!==$op||$o->get_meta('_sangit_combo_r5_owner',true)!==$owner)return ['state'=>'MISMATCH','id'=>$id];
                   return ['state'=>'FOUND','id'=>$id,'status'=>$o->get_status()];
               }
@@ -149,6 +155,8 @@ jobs:
               $v=(new IdentityIndex(db()))->lookup($argv[3],$argv[4]);echo json_encode($v,JSON_THROW_ON_ERROR);exit(0);
           }
           if(count(wc_get_orders(['limit'=>1,'return'=>'ids']))!==0)exit(77);
+          add_filter('pre_wp_mail','__return_true',PHP_INT_MAX);
+          add_filter('woocommerce_webhook_should_deliver','__return_false',PHP_INT_MAX);
           $db=db();$db->query("CREATE TABLE IF NOT EXISTS qa_combo_identity_r5 (operation CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,owner CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,order_id BIGINT UNSIGNED NULL UNIQUE) ENGINE=InnoDB");
           $index=new IdentityIndex($db);$n=0;
           function ck(string $s,bool $b):void{global $n;if(!$b)throw new RuntimeException($s);++$n;echo "PASS $s\n";}
@@ -161,10 +169,13 @@ jobs:
               if(proc_close($p)!==0||$err!==''||strlen($out)>8192)throw new RuntimeException('reader_failed');
               return json_decode($out,true,16,JSON_THROW_ON_ERROR);
           }
-          $ex=$db->query("EXPLAIN SELECT owner,order_id FROM qa_combo_identity_r5 WHERE operation='$op'")->fetch_assoc();
-          ck('operation unique primary index',($ex['key']??null)==='PRIMARY');
+          $keys=$db->query("SHOW INDEX FROM qa_combo_identity_r5 WHERE Key_name='PRIMARY'")->fetch_all(MYSQLI_ASSOC);
+          ck('operation full unique primary key',count($keys)===1&&$keys[0]['Column_name']==='operation'&&(int)$keys[0]['Non_unique']===0&&$keys[0]['Sub_part']===null);
           ck('fresh absent',readFresh($mode,$op,$owner)['state']==='ABSENT');
           ck('claim once',$index->claim($op,$owner)&&!$index->claim($op,$owner));
+          $ex=$db->query("EXPLAIN SELECT owner,order_id FROM qa_combo_identity_r5 WHERE operation='$op'")->fetch_assoc();
+          echo 'EXPLAIN populated operation key='.($ex['key']??'null').' type='.($ex['type']??'null').PHP_EOL;
+          ck('operation indexed populated lookup',($ex['key']??null)==='PRIMARY'&&in_array($ex['type']??null,['const','ref','eq_ref'],true));
           ck('foreign denied',readFresh($mode,$op,$other)['state']==='DENIED');
           ck('unbound claim fails closed',readFresh($mode,$op,$owner)['state']==='UNCERTAIN');
           // Woo CRUD only, synthetic records, no actual order checkout, stock or payment.
@@ -179,8 +190,10 @@ jobs:
           ck('metadata mismatch fails closed',readFresh($mode,$op,$owner)['state']==='MISMATCH');
           $o->update_meta_data('_sangit_combo_r5_owner',$owner);$o->save();
           $o->delete(false);$v=readFresh($mode,$op,$owner);
-          ck('trash retains fence',in_array($v['state'],['FOUND','TOMBSTONE'],true)&&$v['id']===$id&&!$index->claim($op,$owner));
-          $o=wc_get_order($id);if($o instanceof WC_Order){if($o->get_created_via()!=='sangit-combo-r5-qa')exit(77);$o->delete(true);}
+          ck('trash retains fence',$v['state']==='TRASH'&&$v['id']===$id&&!$index->claim($op,$owner));
+          // Same previously validated synthetic object has the original id; no unrelated cleanup.
+          if($o->get_id()!==$id||$o->get_created_via()!=='sangit-combo-r5-qa')exit(77);
+          $o->delete(true);
           ck('delete retains tombstone',readFresh($mode,$op,$owner)['state']==='TOMBSTONE'&&!$index->claim($op,$owner));
           // Actual connection loss after Woo CRUD persisted, before index binding.
           $op2=h('qa-disconnect-'.$mode);ck('disconnect fence claimed',$index->claim($op2,$owner));
