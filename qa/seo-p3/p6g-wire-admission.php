@@ -38,6 +38,8 @@ final class AISEOS_SEO_P6G_Wire_Admission {
             ($cfg['access_token']??null)!=='qa-wire-synthetic-only')
             return self::result('blocked','fixture_credential_boundary');
         unset($cfg);
+        $ready=AISEOS_SEO_P6G_Checkpoint::readiness();
+        if(($ready['status']??null)!=='qa_ready')return self::result('blocked','checkpoint_not_ready');
         $day=(new DateTimeImmutable('@'.$start))->setTimezone(new DateTimeZone('America/Los_Angeles'))->setTime(0,0)->modify('-3 days');
         $request=json_encode(['startDate'=>$day->modify('-27 days')->format('Y-m-d'),'endDate'=>$day->format('Y-m-d'),
             'dimensions'=>['query','page'],'type'=>'web','dataState'=>'final','aggregationType'=>'auto','rowLimit'=>1000,'startRow'=>0,
