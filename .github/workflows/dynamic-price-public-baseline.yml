@@ -1,0 +1,56 @@
+name: Dynamic price public cache baseline
+on:
+  push:
+    branches: [qa/dynamic-price-011-20261204]
+    paths: ['.github/workflows/dynamic-price-public-baseline.yml']
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Five anonymous GET samples of exact public service URL
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          for i in 1 2 3 4 5; do
+            curl -fsS --proto '=https' --connect-timeout 8 --max-time 20 --compressed -A 'Mozilla/5.0 SangIT public QA' -D "$work/$i.headers" -o "$work/$i.html" -w '%{http_code} %{time_starttransfer} %{time_total}\n' 'https://sangit.vn/dich-vu-dien-lanh.html' > "$work/$i.metrics"
+            sleep 2
+          done
+          python3 - "$work" <<'PY'
+          import sys, pathlib, re, statistics
+          from html.parser import HTMLParser
+          class Rows(HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.rows=[]; self.row=None; self.cell=None
+              def handle_starttag(self, tag, attrs):
+                  if tag=='tr': self.row=[]
+                  elif tag in ('th','td') and self.row is not None: self.cell=[]
+              def handle_data(self, data):
+                  if self.cell is not None: self.cell.append(data)
+              def handle_endtag(self, tag):
+                  if tag in ('th','td') and self.cell is not None:
+                      self.row.append(' '.join(''.join(self.cell).split())); self.cell=None
+                  elif tag=='tr' and self.row is not None: self.rows.append(self.row); self.row=None
+          d=pathlib.Path(sys.argv[1]); times=[]; ok=True
+          for i in range(1,6):
+              status,ttfb,total=(d/f'{i}.metrics').read_text().split()
+              times.append(float(ttfb)*1000)
+              h={}
+              for line in (d/f'{i}.headers').read_text().splitlines():
+                  if ':' in line:
+                      k,v=line.split(':',1)
+                      if k.lower() in ('x-litespeed-cache','x-litespeed-cache-control','cache-control','age','cf-cache-status','x-cache','x-qc-cache'): h[k.lower()]=v.strip()
+              p=Rows(); p.feed((d/f'{i}.html').read_text(errors='replace'))
+              a=[r for r in p.rows if r and r[0]=='Ống đồng 6/10']
+              b=[r for r in p.rows if r and r[0]=='Ống đồng 6/12']
+              valid=status=='200' and a==[['Ống đồng 6/10','200.000đ/m']] and b==[['Ống đồng 6/12','230.000đ/m']]
+              ok &= valid
+              print(f'SAMPLE {i} HTTP={status} TTFB_ms={float(ttfb)*1000:.1f} total_ms={float(total)*1000:.1f} prices={a!r},{b!r} headers={h!r} valid={valid}')
+          print(f'BASELINE median_ms={statistics.median(times):.1f} min_ms={min(times):.1f} max_ms={max(times):.1f} samples=5')
+          if not ok: sys.exit('Public price/HTTP mismatch; do not deploy')
+          print('PUBLIC PRICE BASELINE 5/5 PASS; cache header evidence only, not post-change verification')
+          PY
