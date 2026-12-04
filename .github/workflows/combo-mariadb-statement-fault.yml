@@ -58,8 +58,9 @@ jobs:
           socket=/var/run/mysqld/mysqld.sock
           db=(docker exec -i -e MYSQL_PWD=synthetic-fixture-only "$container" mariadb -uroot --protocol=socket --socket="$socket")
           ready=0
-          for i in {1..30}; do
-            if [[ -S $socket ]] && "${db[@]}" -Nse "SELECT VERSION()" 2>/dev/null | grep -q '^10\.6\.28-MariaDB'; then ready=1; break; fi
+          for i in {1..60}; do
+            # Wait until the temporary initialization server is stopped and PID1 is the final server.
+            if docker exec "$container" sh -c '[ "$(cat /proc/1/comm)" = mariadbd ]' >/dev/null 2>&1 && [[ -S $socket ]] && "${db[@]}" -Nse "SELECT VERSION()" 2>/dev/null | grep -q '^10\.6\.28-MariaDB'; then ready=1; break; fi
             sleep 1
           done
           [[ $ready == 1 ]] || { docker logs "$container"; exit 1; }
