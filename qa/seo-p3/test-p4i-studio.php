@@ -1,0 +1,47 @@
+<?php
+// Reuse existing guarded disposable WP fixture and P3D regression.
+require __DIR__.'/test-p3d-studio.php';
+$base=$n;
+$baseline=file_get_contents(__DIR__.'/p3d-studio-candidate.php');
+$candidate=file_get_contents(__DIR__.'/p4i-studio-candidate.php');
+ck(hash('sha256',$baseline)==='46c896c7cc271fe5bd3fc7cbc4c48387fa6304a1809461de5d74aa9c416c80b4','exact deployed Studio baseline');
+$load="        require_once __DIR__.'/class-p4i-admin-preview.php';\n";
+$dispatch="            if ((\$_POST['action'] ?? null) === AISEOS_SEO_P4I_Admin_Preview::ACTION) {\n                AISEOS_SEO_P4I_Admin_Preview::result_page(\$_SERVER['REQUEST_METHOD'] ?? '', \$_POST);\n                return;\n            }\n";
+$card="        echo AISEOS_SEO_P4I_Admin_Preview::card();\n";
+foreach([$load,$dispatch,$card] as $part)ck(substr_count($candidate,$part)===1,'one exact integration insertion');
+ck(str_replace([$load,$dispatch,$card],'',$candidate)===$baseline,'only intended Studio insertions');
+if(!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')throw new RuntimeException('fixture guard');
+$map=['p4a-evidence-review.php','p4b-title-inventory.php','p4c-gsc-observation.php','p4d-claim-observation.php','p4e-review-queue.php','p4f-review-presentation.php','p4h-read-only-entry.php','p4i-admin-preview.php'];
+foreach($map as $file)if(!copy(__DIR__.'/'.$file,$pkg.'/class-'.$file))throw new RuntimeException('fixture copy failed');
+file_put_contents($pkg.'/class-p2-studio.php',$candidate);
+require $pkg.'/class-p4i-admin-preview.php';
+$action4=AISEOS_SEO_P4I_Admin_Preview::ACTION;
+wp_set_current_user(1);
+$body4=['action'=>$action4,'_wpnonce'=>wp_create_nonce($action4)];
+$wrongNonce=wp_create_nonce(AISEOS_SEO_P3C_Admin_Preview::ACTION);
+$explicit=0;
+$track4=static function($sql)use(&$explicit){
+ if(strpos($sql,"post_password <> '' AS protected")!==false||strpos($sql,'OCTET_LENGTH(post_title)<=512')!==false||strpos($sql,'ORDER BY ID ASC LIMIT 5001')!==false)$explicit++;
+ return $sql;
+};
+add_filter('query',$track4,5);add_filter('query',$guard,PHP_INT_MAX);
+$card4=AISEOS_SEO_P4I_Admin_Preview::card();
+ck(substr_count($card4,'<form')===1&&strpos($card4,'Rà soát 1 bài mẫu')!==false&&$explicit===0,'card has no inventory scan');
+ck(!class_exists('AISEOS_SEO_P4_Read_Only_Entry',false),'entry not loaded on card');
+ck(AISEOS_SEO_P4I_Admin_Preview::submit('GET',$body4)['http']===405,'method denied');
+wp_set_current_user(0);
+ck(AISEOS_SEO_P4I_Admin_Preview::card()===''&&AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body4)['http']===403,'anonymous denied');
+wp_set_current_user($subscriber);
+ck(AISEOS_SEO_P4I_Admin_Preview::card()===''&&AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body4)['http']===403,'subscriber denied');
+wp_set_current_user(1);
+ck(AISEOS_SEO_P4I_Admin_Preview::submit('POST',['action'=>$action4,'_wpnonce'=>$wrongNonce])['http']===403,'P3 nonce cannot authorize P4');
+ck(AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body4+['id'=>1])['http']===400,'extra field denied');
+ck(AISEOS_SEO_P4I_Admin_Preview::submit('POST',['action'=>$action4,'_wpnonce'=>[$body4['_wpnonce']]])['http']===400,'array nonce denied');
+ck($explicit===0&&!class_exists('AISEOS_SEO_P4_Read_Only_Entry',false),'rejected requests no entry load or scan');
+$r=AISEOS_SEO_P4I_Admin_Preview::submit('POST',$body4);
+ck($r['http']===200&&substr_count($r['html'],'data-action="NO_OP"')===1,'native P4 result');
+ck($explicit===14,'bounded explicit reads');
+ck(strpos($r['html'],'<form')===false&&strpos($r['html'],'<button')===false,'no execution controls');
+ck($writes===0&&$net===0&&$mail===0,'zero candidate writes HTTP mail');
+remove_filter('query',$track4,5);remove_filter('query',$guard,PHP_INT_MAX);
+echo 'P4I ADAPTER QA '.($n-$base).'/'.($n-$base)."\n";
