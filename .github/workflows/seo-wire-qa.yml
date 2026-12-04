@@ -47,3 +47,18 @@ jobs:
           php -l test-wire-transport-qa.php
           php test-wire-transport-qa.php "$ROOT"
           sha256sum wire-transport-qa.php wire-fixture.py test-wire-transport-qa.php
+          kill "$SERVER_PID"
+          wait "$SERVER_PID" 2>/dev/null || true
+          rm "$ROOT/ready"
+          python3 p6f-wire-fixture.py "$ROOT" &
+          SERVER_PID=$!
+          for i in $(seq 1 20); do
+            if [ -f "$ROOT/ready" ]; then break; fi
+            sleep 1
+          done
+          test -f "$ROOT/ready"
+          kill -0 "$SERVER_PID"
+          php -l p6f-wire-collector.php
+          php -l test-p6f-wire-collector.php
+          php test-p6f-wire-collector.php "$ROOT"
+          sha256sum p6f-wire-collector.php p6f-wire-fixture.py test-p6f-wire-collector.php
