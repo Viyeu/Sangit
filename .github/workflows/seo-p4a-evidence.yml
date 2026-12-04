@@ -54,6 +54,10 @@ jobs:
           php -l test-p6b-response.php
           php test-p6b-response.php
           sha256sum p6b-strict-json.php p6b-response.php test-p6b-response.php
+          php -l p6d-producer.php
+          php -l test-p6d-producer.php
+          php test-p6d-producer.php
+          sha256sum p6d-producer.php test-p6d-producer.php
           sha256sum p5d-signed-fixture.php test-p5d-signed-fixture.php
           sha256sum p5b-gsc-fixture.php test-p5b-gsc-fixture.php
           php -l p4d-claim-observation.php
