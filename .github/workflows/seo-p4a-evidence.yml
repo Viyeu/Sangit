@@ -62,9 +62,20 @@ jobs:
             sleep 1
           done
           grep -Fx 'P5C QA public health' "$RUNNER_TEMP/p5c-health"
+          php --version | head -n 1
           for path in /claim-observed.json /private/claim-observed.json; do
-            status=$(curl --silent --max-time 3 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:8766$path")
-            test "$status" = 404 || exit 1
+            status=$(curl --noproxy '*' --silent --show-error --max-time 3 --output "$RUNNER_TEMP/p5c-probe" --write-out '%{http_code}' "http://127.0.0.1:8766$path")
+            bytes=$(wc -c < "$RUNNER_TEMP/p5c-probe")
+            echo "P5C HTTP path=$path status=$status bytes=$bytes"
+            if grep -qF 'sangit-p3-claim-observations/1' "$RUNNER_TEMP/p5c-probe"; then
+              echo 'P5C FAIL: archive marker exposed'
+              exit 1
+            fi
+            if [ "$status" != 404 ]; then
+              tail -n 20 "$RUNNER_TEMP/p5c-http.log"
+              echo 'P5C FAIL: expected HTTP404'
+              exit 1
+            fi
           done
           echo 'P5C HTTP ISOLATION QA 2/2'
           kill "$P5C_PID"
