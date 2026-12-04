@@ -97,6 +97,14 @@ jobs:
           P5E_DIR=$(mktemp -d /tmp/p5e-XXXXXXXX)
           if [ "${{ matrix.suite }}" = p4h ]; then
             php test-p4h-native.php "$RUNNER_TEMP/wordpress"
+            sha256sum -c <<'EOF'
+          a75b4137422275dd873f418b82d8a6f78fc63d9eeba36c7aad53e6bda027b50b  p6b-strict-json.php
+          bc3eebc84818da56f303135482e326673535a54a6c15cba921d7c9e3371bf2ee  p6b-response.php
+          EOF
+            php -l p6c-transport.php
+            php -l test-p6c-native.php
+            php test-p6c-native.php "$RUNNER_TEMP/wordpress"
+            sha256sum p6c-transport.php test-p6c-native.php
           else
             php test-p5e-native.php "$RUNNER_TEMP/wordpress" "$P5E_DIR"
           fi
