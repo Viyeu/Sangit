@@ -49,6 +49,11 @@ jobs:
           php -l test-p6a-collector.php
           php test-p6a-collector.php
           sha256sum p6a-collector.php test-p6a-collector.php
+          php -l p6b-strict-json.php
+          php -l p6b-response.php
+          php -l test-p6b-response.php
+          php test-p6b-response.php
+          sha256sum p6b-strict-json.php p6b-response.php test-p6b-response.php
           sha256sum p5d-signed-fixture.php test-p5d-signed-fixture.php
           sha256sum p5b-gsc-fixture.php test-p5b-gsc-fixture.php
           php -l p4d-claim-observation.php
