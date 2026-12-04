@@ -20,7 +20,11 @@ foreach([70538=>['QC-12IU36A',7490000],70540=>['GC-18IS33',11490000]] as $id=>[$
     $p->set_virtual(false);$p->set_downloadable(false);
     qa_check($p->save()===$id,'saved '.$id);
 }
-qa_check(!username_exists('qa_combo_subscriber'),'subscriber absent');
-$u=wp_insert_user(['user_login'=>'qa_combo_subscriber','user_pass'=>'fixture-only-password','user_email'=>'qa-subscriber@example.invalid','role'=>'subscriber']);
-qa_check(!is_wp_error($u)&&$u>0&&!user_can($u,'manage_options'),'subscriber capability');
+$user=get_user_by('login','qa_combo_subscriber');
+if(!$user){
+    $u=wp_insert_user(['user_login'=>'qa_combo_subscriber','user_pass'=>'fixture-only-password','user_email'=>'qa-subscriber@example.invalid','role'=>'subscriber']);
+    qa_check(!is_wp_error($u)&&$u>0,'subscriber created');
+    $user=get_user_by('id',$u);
+}
+qa_check($user instanceof WP_User && $user->roles===['subscriber'] && !$user->has_cap('manage_options') && !$user->has_cap('edit_posts') && !$user->has_cap('manage_woocommerce') && wp_check_password('fixture-only-password',$user->user_pass,$user->ID),'subscriber exact role and credential verified; no changes to existing user');
 echo "HTTP FIXTURE SEED PASS\n";
