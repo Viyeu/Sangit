@@ -1,0 +1,177 @@
+name: SangIT Combo native tax and shipping calculation QA
+on:
+  push:
+    branches: ['qa/combo-wp-preview-native-20261204']
+    paths: ['.github/workflows/combo-mariadb-tax-shipping.yml']
+permissions:
+  contents: read
+jobs:
+  native-maria-woo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: MariaDB exact fixture replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP ]] || exit 77
+          repo=$PWD
+          profile="$repo/qa/combo-p3b-016"
+          [[ $(git hash-object "$profile/run-p3b.sh") == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-apcu
+          qa=$(mktemp -d "$RUNNER_TEMP/combo-maria-wc.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          # Fresh WordPress/Woo, never a copy of a live database or wp-config.
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://wordpress.org/latest.tar.gz -o "$qa/wp.tar.gz"
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$qa/woo.zip"
+          (cd "$qa"; sha256sum -c <<'SUM'
+          053857d980eaee8702c617c685948becb9be2523ba0dcbc98e4dbb2300367c79  wp.tar.gz
+          1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  woo.zip
+          SUM
+          )
+          tar -xzf "$qa/wp.tar.gz" -C "$qa"
+          unzip -q "$qa/woo.zip" -d "$qa/wordpress/wp-content/plugins"
+          export QA_WP_ROOT="$qa/wordpress" WP_ENVIRONMENT_TYPE=local
+          # Fresh MariaDB container only; exact socket expected by the already-tested fixture.
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          sudo systemctl stop mysql.service
+          [[ ! -S /var/run/mysqld/mysqld.sock ]] || exit 77
+          sudo install -d -m 0777 /var/run/mysqld
+          image='mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760'
+          container=sangit-combo-maria-qa
+          ! docker inspect "$container" >/dev/null 2>&1 || exit 77
+          docker run -d --name "$container" --network none -e MARIADB_ROOT_PASSWORD=synthetic-fixture-only -v /var/run/mysqld:/var/run/mysqld "$image"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$qa"' EXIT
+          socket=/var/run/mysqld/mysqld.sock
+          db=(docker exec -i -e MYSQL_PWD=synthetic-fixture-only "$container" mariadb -uroot --protocol=socket --socket="$socket")
+          ready=0
+          for i in {1..60}; do
+            if docker exec "$container" sh -c '[ "$(cat /proc/1/comm)" = mariadbd ]' >/dev/null 2>&1 && [[ -S $socket ]] && "${db[@]}" -Nse "SELECT VERSION()" 2>/dev/null | grep -q '^10\.6\.28-MariaDB'; then ready=1; break; fi
+            sleep 1
+          done
+          [[ $ready == 1 ]] || { docker logs "$container"; exit 1; }
+          "${db[@]}" -Nse "SELECT VERSION()"
+          [[ $("${db[@]}" -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='sangit_combo_qa'") == 0 ]] || exit 77
+          "${db[@]}" <<'SQL'
+          CREATE DATABASE sangit_combo_qa;
+          CREATE USER 'sangit_combo_qa'@'localhost' IDENTIFIED BY 'disposable-combo-qa-only';
+          GRANT ALL PRIVILEGES ON sangit_combo_qa.* TO 'sangit_combo_qa'@'localhost';
+          SQL
+          cat > "$QA_WP_ROOT/wp-config.php" <<'PHP'
+          <?php
+          define('DB_NAME','sangit_combo_qa');
+          define('DB_USER','sangit_combo_qa');
+          define('DB_PASSWORD','disposable-combo-qa-only');
+          define('DB_HOST','localhost:/var/run/mysqld/mysqld.sock');
+          define('DB_CHARSET','utf8mb4');
+          define('DB_COLLATE','');
+          define('WP_HOME','http://combo-qa.invalid');
+          define('WP_SITEURL',WP_HOME);
+          define('WP_HTTP_BLOCK_EXTERNAL',true);
+          define('DISABLE_WP_CRON',true);
+          define('AUTOMATIC_UPDATER_DISABLED',true);
+          define('WP_DEBUG',false);
+          $table_prefix='qa_combo_';
+          if (!defined('ABSPATH')) define('ABSPATH',__DIR__.'/');
+          require_once ABSPATH.'wp-settings.php';
+          PHP
+          mkdir "$QA_WP_ROOT/wp-content/mu-plugins"
+          cat > "$QA_WP_ROOT/wp-content/mu-plugins/qa-no-mail.php" <<'PHP'
+          <?php
+          if (DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local') exit(77);
+          add_filter('pre_wp_mail','__return_true');
+          PHP
+          php8.3 -r 'define("WP_INSTALLING",true);require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||get_bloginfo("version")!=="7.1.5"||is_blog_installed())exit(77);require_once ABSPATH."wp-admin/includes/upgrade.php";wp_install("Combo isolated QA","qa_admin","qa@example.invalid",false,"","qa-disposable-password");wp_installing(false);update_option("woocommerce_currency","VND");update_option("woocommerce_calc_taxes","no");update_option("woocommerce_manage_stock","yes");require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("woocommerce/woocommerce.php");if(is_wp_error($e))throw new RuntimeException($e->get_error_message());echo "PASS disposable bootstrap\n";'
+          
+          mkdir "$qa/native-core"
+          base64 -d "$repo/qa/combo-wp-preview/payload.b64" > "$qa/native-core.tar.xz"
+          echo '95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  '"$qa/native-core.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
+          (cd "$qa/native-core"; sha256sum -c SHA256SUMS)
+          
+          native="$profile/native-http"
+          [[ $(git hash-object "$native/seed.php") == 121042ef2cf586d307f9d64a7c63701b8c26052f ]]
+          php8.3 "$native/seed.php" | tee "$qa/seed.txt"
+          grep -Fx 'HTTP FIXTURE SEED PASS' "$qa/seed.txt"
+          # Read-only calculation tests against a freshly seeded, disposable database. No orders/cart checkout.
+          cat > "$qa/tax-shipping.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-wp-preview-native-20261204')exit(77);
+          $root=realpath((string)getenv('QA_WP_ROOT'));$tmp=realpath((string)getenv('RUNNER_TEMP'));
+          if(!$root||!$tmp||!str_starts_with($root,$tmp.'/'))exit(77);
+          require $root.'/wp-load.php';
+          if(DB_NAME!=='sangit_combo_qa'||DB_HOST!=='localhost:/var/run/mysqld/mysqld.sock'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local'||WC_VERSION!=='11.3.1'||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON)exit(77);
+          if(count(wc_get_orders(['limit'=>1,'return'=>'ids']))!==0)exit(77);
+          $n=0;
+          function ck(string $label,bool $ok):void {global $n;if(!$ok)throw new RuntimeException($label);++$n;echo "PASS $label\n";}
+          update_option('woocommerce_calc_taxes','yes');
+          update_option('woocommerce_prices_include_tax','no');
+          update_option('woocommerce_tax_based_on','shipping');
+          update_option('woocommerce_shipping_tax_class','inherit');
+          update_option('woocommerce_tax_round_at_subtotal','no');
+          update_option('woocommerce_price_num_decimals','0');
+          update_option('woocommerce_currency','VND');
+          ck('native tax enabled and prices exclusive',wc_tax_enabled()&&!wc_prices_include_tax());
+          $id=WC_Tax::_insert_tax_rate(['tax_rate_country'=>'VN','tax_rate_state'=>'','tax_rate'=>'10.0000','tax_rate_name'=>'Synthetic VAT fixture','tax_rate_priority'=>1,'tax_rate_compound'=>0,'tax_rate_shipping'=>1,'tax_rate_order'=>0,'tax_rate_class'=>'']);
+          ck('fixture tax rate created',$id>0);
+          WC_Tax::_update_tax_rate_postcodes($id,['64015']);
+          WC_Tax::_update_tax_rate_cities($id,['ĐăK LăK']);
+          $address=['country'=>'VN','state'=>'','postcode'=>'64015','city'=>'ĐăK LăK','tax_class'=>''];
+          $rates=WC_Tax::find_rates($address);
+          ck('configured address matches exact tax rate',count($rates)===1&&isset($rates[$id])&&(float)$rates[$id]['rate']===10.0);
+          $badPost=WC_Tax::find_rates(array_replace($address,['postcode'=>'99999']));
+          $badCity=WC_Tax::find_rates(array_replace($address,['city'=>'Synthetic outside']));
+          $badCountry=WC_Tax::find_rates(array_replace($address,['country'=>'US']));
+          ck('different postcode not matched',$badPost===[]);
+          ck('different city not matched',$badCity===[]);
+          ck('different country not matched',$badCountry===[]);
+          ck('missing postcode not matched',WC_Tax::find_rates(array_replace($address,['postcode'=>'']))===[]);
+          ck('missing city not matched',WC_Tax::find_rates(array_replace($address,['city'=>'']))===[]);
+          ck('nonmatching tax class not matched',WC_Tax::find_rates(array_replace($address,['tax_class'=>'zero-rate']))===[]);
+          $tax=WC_Tax::calc_shipping_tax(50000,$rates);
+          ck('native shipping tax split',(float)array_sum($tax)===5000.0);
+          ck('native shipping gross',50000+(float)array_sum($tax)===55000.0);
+          ck('no automatic VAT outside rule',array_sum(WC_Tax::calc_shipping_tax(50000,$badPost))===0);
+          $zone=new WC_Shipping_Zone();
+          $zone->set_zone_name('QA domestic shipping');
+          $zone->add_location('VN','country');
+          $zone->save();
+          $flat=$zone->add_shipping_method('flat_rate');
+          $free=$zone->add_shipping_method('free_shipping');
+          $local=$zone->add_shipping_method('flat_rate');
+          if(!$flat||!$free||!$local)throw new RuntimeException('fixture shipping methods');
+          update_option('woocommerce_flat_rate_'.$flat.'_settings',['title'=>'QA national','tax_status'=>'taxable','cost'=>'50000']);
+          update_option('woocommerce_free_shipping_'.$free.'_settings',['title'=>'QA coupon','requires'=>'coupon','min_amount'=>'0']);
+          update_option('woocommerce_flat_rate_'.$local.'_settings',['title'=>'QA local','tax_status'=>'taxable','cost'=>'20000']);
+          $methods=$zone->get_shipping_methods();
+          ck('native flat rate loaded',isset($methods[$flat])&&$methods[$flat]->get_option('cost')==='50000');
+          $product=new WC_Product_Simple();
+          $product->set_regular_price('1100000');
+          $product->set_tax_status('taxable');
+          $product->set_virtual(false);
+          // Unsaved product: package calculation only, no cart, no order.
+          $package=['contents'=>['qa'=>['data'=>$product,'quantity'=>1,'line_total'=>1100000,'line_subtotal'=>1100000,'line_tax'=>0,'line_subtotal_tax'=>0]],'contents_cost'=>1100000,'applied_coupons'=>[],'destination'=>['country'=>'VN','state'=>'','postcode'=>'64015','city'=>'ĐăK LăK','address'=>'','address_1'=>'','address_2'=>'']];
+          $matched=WC_Shipping_Zones::get_zone_matching_package($package);
+          ck('domestic package matches zone',$matched->get_id()===$zone->get_id());
+          $foreign=$package;$foreign['destination']['country']='US';
+          ck('foreign package outside domestic zone',WC_Shipping_Zones::get_zone_matching_package($foreign)->get_id()===0);
+          $methods[$flat]->calculate_shipping($package);
+          $rr=$methods[$flat]->rates;
+          ck('native method yields flat amount',count($rr)===1&&(float)reset($rr)->get_cost()===50000.0);
+          $package['contents']['qa']['quantity']=2;$package['contents']['qa']['line_total']=2200000;$package['contents_cost']=2200000;
+          $methods[$flat]->rates=[];$methods[$flat]->calculate_shipping($package);$rr=$methods[$flat]->rates;
+          ck('fixed cost not multiplied by quantity',count($rr)===1&&(float)reset($rr)->get_cost()===50000.0);
+          ck('no coupon free rate denied',!$methods[$free]->is_available($package));
+          ck('no real order created',count(wc_get_orders(['limit'=>1,'return'=>'ids']))===0);
+          echo "NATIVE TAX SHIPPING $n PASS / 0 FAIL (synthetic configuration; no order or payment)\n";
+          PHP
+          php8.3 -l "$qa/tax-shipping.php"
+          php8.3 "$qa/tax-shipping.php" | tee "$qa/tax-shipping-result.txt"
+          grep -Fx 'NATIVE TAX SHIPPING 19 PASS / 0 FAIL (synthetic configuration; no order or payment)' "$qa/tax-shipping-result.txt"
+          echo 'TAX SHIPPING CALCULATION SCOPED PASS / NO DEPLOY'
