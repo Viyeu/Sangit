@@ -1,0 +1,310 @@
+name: SangIT R11 atomic two-SKU reservation research QA
+on:
+  push:
+    branches: ['qa/combo-wp-preview-native-20261204']
+    paths: ['.github/workflows/combo-r11-atomic-stock-research.yml']
+permissions:
+  contents: read
+jobs:
+  native-maria-woo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [legacy, hpos]
+    env:
+      FAULT_MODE: ${{ matrix.mode }}
+      FAULT_STAGE: commit
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: MariaDB exact fixture replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP ]] || exit 77
+          repo=$PWD
+          profile="$repo/qa/combo-p3b-016"
+          [[ $(git hash-object "$profile/run-p3b.sh") == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-apcu
+          qa=$(mktemp -d "$RUNNER_TEMP/combo-maria-wc.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          # Fresh WordPress/Woo, never a copy of a live database or wp-config.
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://wordpress.org/latest.tar.gz -o "$qa/wp.tar.gz"
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$qa/woo.zip"
+          (cd "$qa"; sha256sum -c <<'SUM'
+          053857d980eaee8702c617c685948becb9be2523ba0dcbc98e4dbb2300367c79  wp.tar.gz
+          1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  woo.zip
+          SUM
+          )
+          tar -xzf "$qa/wp.tar.gz" -C "$qa"
+          unzip -q "$qa/woo.zip" -d "$qa/wordpress/wp-content/plugins"
+          export QA_WP_ROOT="$qa/wordpress" WP_ENVIRONMENT_TYPE=local
+          # Fresh MariaDB container only; exact socket expected by the already-tested fixture.
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          sudo systemctl stop mysql.service
+          [[ ! -S /var/run/mysqld/mysqld.sock ]] || exit 77
+          sudo install -d -m 0777 /var/run/mysqld
+          image='mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760'
+          container=sangit-combo-maria-qa
+          ! docker inspect "$container" >/dev/null 2>&1 || exit 77
+          docker run -d --name "$container" --network none -e MARIADB_ROOT_PASSWORD=synthetic-fixture-only -v /var/run/mysqld:/var/run/mysqld "$image"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$qa"' EXIT
+          socket=/var/run/mysqld/mysqld.sock
+          db=(docker exec -i -e MYSQL_PWD=synthetic-fixture-only "$container" mariadb -uroot --protocol=socket --socket="$socket")
+          ready=0
+          for i in {1..60}; do
+            # Wait until the temporary initialization server is stopped and PID1 is the final server.
+            if docker exec "$container" sh -c '[ "$(cat /proc/1/comm)" = mariadbd ]' >/dev/null 2>&1 && [[ -S $socket ]] && "${db[@]}" -Nse "SELECT VERSION()" 2>/dev/null | grep -q '^10\.6\.28-MariaDB'; then ready=1; break; fi
+            sleep 1
+          done
+          [[ $ready == 1 ]] || { docker logs "$container"; exit 1; }
+          "${db[@]}" -Nse "SELECT VERSION()"
+          [[ $("${db[@]}" -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='sangit_combo_qa'") == 0 ]] || exit 77
+          "${db[@]}" <<'SQL'
+          CREATE DATABASE sangit_combo_qa;
+          CREATE USER 'sangit_combo_qa'@'localhost' IDENTIFIED BY 'disposable-combo-qa-only';
+          GRANT ALL PRIVILEGES ON sangit_combo_qa.* TO 'sangit_combo_qa'@'localhost';
+          SQL
+          cat > "$QA_WP_ROOT/wp-config.php" <<'PHP'
+          <?php
+          define('DB_NAME','sangit_combo_qa');
+          define('DB_USER','sangit_combo_qa');
+          define('DB_PASSWORD','disposable-combo-qa-only');
+          define('DB_HOST','localhost:/var/run/mysqld/mysqld.sock');
+          define('DB_CHARSET','utf8mb4');
+          define('DB_COLLATE','');
+          define('WP_HOME','http://combo-qa.invalid');
+          define('WP_SITEURL',WP_HOME);
+          define('WP_HTTP_BLOCK_EXTERNAL',true);
+          define('DISABLE_WP_CRON',true);
+          define('AUTOMATIC_UPDATER_DISABLED',true);
+          define('WP_DEBUG',false);
+          $table_prefix='qa_combo_';
+          if (!defined('ABSPATH')) define('ABSPATH',__DIR__.'/');
+          require_once ABSPATH.'wp-settings.php';
+          PHP
+          mkdir "$QA_WP_ROOT/wp-content/mu-plugins"
+          cat > "$QA_WP_ROOT/wp-content/mu-plugins/qa-no-mail.php" <<'PHP'
+          <?php
+          if (DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local') exit(77);
+          add_filter('pre_wp_mail','__return_true');
+          PHP
+          php8.3 -r 'define("WP_INSTALLING",true);require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||get_bloginfo("version")!=="7.1.5"||is_blog_installed())exit(77);require_once ABSPATH."wp-admin/includes/upgrade.php";wp_install("Combo isolated QA","qa_admin","qa@example.invalid",false,"","qa-disposable-password");wp_installing(false);update_option("woocommerce_currency","VND");update_option("woocommerce_calc_taxes","no");update_option("woocommerce_manage_stock","yes");require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("woocommerce/woocommerce.php");if(is_wp_error($e))throw new RuntimeException($e->get_error_message());echo "PASS disposable bootstrap\n";'
+          
+          cat > "$qa/atomic.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-wp-preview-native-20261204')exit(77);
+          $root=realpath((string)getenv('QA_WP_ROOT'));$tmp=realpath((string)getenv('RUNNER_TEMP'));$dir=realpath((string)getenv('QA_ATOMIC_DIR'));
+          if(!$root||!$tmp||!$dir||!str_starts_with($root,$tmp.'/')||!str_starts_with($dir,$tmp.'/'))exit(77);
+          require $root.'/wp-load.php';
+          global $wpdb;
+          if(DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local'||WC_VERSION!=='11.3.1'||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON||$wpdb->prefix!=='qa_combo_'||!$wpdb->dbh instanceof mysqli||!str_starts_with($wpdb->dbh->server_info,'10.6.28-MariaDB'))exit(77);
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          $mode=$argv[1]??'';$profile=$argv[2]??'';$phase=$argv[3]??'';
+          if(!in_array($mode,['legacy','hpos'],true)||!in_array($profile,['normal','rollback','stale','expired','foreign-before','ack','foreign-after'],true)||!in_array($phase,['init','seed','order','execute','outside','read'],true))exit(77);
+          $n=0;function ck(string $s,bool $ok):void{global $n;if(!$ok)throw new RuntimeException($s);++$n;echo "PASS $s\n";}
+          $socket=$phase==='read'?'/var/run/mysqld/sangit-native-backend.sock':'/var/run/mysqld/mysqld.sock';
+          $db=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,$socket);
+          if($db->query('SELECT DATABASE()')->fetch_row()[0]!==DB_NAME||!str_starts_with($db->server_info,'10.6.28-MariaDB'))exit(77);
+          if($phase==='init'){
+              if(count(wc_get_orders(['limit'=>1,'return'=>'ids']))!==0)exit(77);
+              update_option('woocommerce_custom_orders_table_data_sync_enabled','no');update_option('woocommerce_custom_orders_table_enabled',$mode==='hpos'?'yes':'no');
+              update_option('woocommerce_manage_stock','yes');update_option('woocommerce_hold_stock_minutes',10);
+              // Research tables exist only in the disposable database, not an integration or migration.
+              $db->query("CREATE TABLE qa_combo_research_fence (order_id BIGINT UNSIGNED PRIMARY KEY, generation BIGINT UNSIGNED NOT NULL, state VARCHAR(16) NOT NULL) ENGINE=InnoDB");
+              $db->query("CREATE TABLE qa_combo_research_journal (order_id BIGINT UNSIGNED PRIMARY KEY, generation BIGINT UNSIGNED NOT NULL, proof CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL) ENGINE=InnoDB");
+              $tables=$db->query("SELECT table_name,engine FROM information_schema.tables WHERE table_schema='sangit_combo_qa' AND table_name IN ('qa_combo_postmeta','qa_combo_wc_reserved_stock','qa_combo_research_fence','qa_combo_research_journal')")->fetch_all(MYSQLI_ASSOC);
+              ck('four transactional tables',count($tables)===4&&count(array_filter($tables,fn($r)=>$r['engine']==='InnoDB'))===4);
+              exit;
+          }
+          if(Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled()!==($mode==='hpos'))exit(77);
+          if($phase==='seed'){
+              $ids=[];foreach(['a','b'] as $role){$p=new WC_Product_Simple();$p->set_name('Synthetic R11 '.$role);$p->set_sku("qa-r11-$mode-$profile-$role");$p->set_regular_price('10000');$p->set_manage_stock(true);$p->set_stock_quantity(1);$p->set_backorders('no');$ids[]=$p->save();}
+              sort($ids,SORT_NUMERIC);file_put_contents("$dir/products",json_encode($ids,JSON_THROW_ON_ERROR));exit;
+          }
+          $ids=json_decode(file_get_contents("$dir/products"),true,32,JSON_THROW_ON_ERROR);
+          if(count($ids)!==2||$ids[0]>=$ids[1])exit(77);
+          foreach($ids as $idx=>$pid){$p=wc_get_product($pid);if(!$p||$p->get_sku()!=="qa-r11-$mode-$profile-".(['a','b'][$idx])||!$p->managing_stock())exit(77);}
+          if($phase==='order'){
+              $o=new WC_Order();$o->set_created_via('qa-r11-research');$o->set_status('pending');foreach($ids as $pid)$o->add_product(wc_get_product($pid),1);$oid=$o->save();
+              wc_reserve_stock_for_order($o);
+              $db->query("INSERT INTO qa_combo_research_fence VALUES ($oid,2,'READY')");
+              file_put_contents("$dir/order",(string)$oid);exit;
+          }
+          $oid=(int)file_get_contents("$dir/order");$o=wc_get_order($oid);
+          if(!$o instanceof WC_Order||$o->get_created_via()!=='qa-r11-research'||!$o->has_status('pending'))exit(77);
+          $proof=hash('sha256',json_encode(['qa-r11',$oid,$ids,2],JSON_THROW_ON_ERROR));
+          function snapshot(mysqli $db,int $oid,array $ids):array{
+              $stocks=[];$holds=[];
+              foreach($ids as $pid){
+                  $rows=$db->query("SELECT meta_value FROM qa_combo_postmeta WHERE post_id=$pid AND meta_key='_stock'")->fetch_all(MYSQLI_NUM);
+                  if(count($rows)!==1)throw new RuntimeException('stock_identity');
+                  $stocks[]=(int)$rows[0][0];
+                  $h=$db->query("SELECT stock_quantity,expires>NOW() AS active FROM qa_combo_wc_reserved_stock WHERE order_id=$oid AND product_id=$pid")->fetch_all(MYSQLI_ASSOC);
+                  $holds[]=count($h)===1?[(int)$h[0]['stock_quantity'],(int)$h[0]['active']]:[];
+              }
+              $f=$db->query("SELECT generation,state FROM qa_combo_research_fence WHERE order_id=$oid")->fetch_assoc();
+              $j=$db->query("SELECT generation,proof FROM qa_combo_research_journal WHERE order_id=$oid")->fetch_all(MYSQLI_ASSOC);
+              return ['stock'=>$stocks,'hold'=>$holds,'fence'=>$f,'journal'=>$j];
+          }
+          if($phase==='outside'){
+              if(!in_array($profile,['foreign-before','foreign-after'],true))exit(77);
+              // Native Woo writer deliberately does not participate in the research contract.
+              wc_update_product_stock($ids[1],1,'decrease');
+              exit;
+          }
+          if($phase==='execute'){
+              $before=snapshot($db,$oid,$ids);
+              ck('fixture has two exact holds and ready fence',$before['hold']===[[1,1],[1,1]]&&$before['fence']['state']==='READY'&&$before['journal']===[]);
+              if($profile==='expired')$db->query("UPDATE qa_combo_wc_reserved_stock SET expires=DATE_SUB(NOW(),INTERVAL 1 MINUTE) WHERE order_id=$oid AND product_id=".$ids[1]);
+              $generation=$profile==='stale'?1:2;
+              $result='UNKNOWN';$writes=0;$committing=false;$control=realpath((string)getenv('QA_PROXY_DIR'));
+              if(!$control||!str_starts_with($control,$tmp.'/')||!is_file("$control/ready"))exit(77);
+              $db->begin_transaction();
+              try{
+                  // Exact owner generation is locked and checked in the same database transaction.
+                  $f=$db->query("SELECT generation,state FROM qa_combo_research_fence WHERE order_id=$oid FOR UPDATE")->fetch_assoc();
+                  if(!$f||(int)$f['generation']!==$generation||$f['state']!=='READY')throw new DomainException('FENCE_DENIED');
+                  foreach($ids as $idx=>$pid){
+                      // Consistent ordering and exact row identity. Raw SQL prototype, NOT Woo CRUD integration.
+                      $stock=$db->query("SELECT meta_id,meta_value FROM qa_combo_postmeta WHERE post_id=$pid AND meta_key='_stock' FOR UPDATE")->fetch_all(MYSQLI_ASSOC);
+                      if(count($stock)!==1||$stock[0]['meta_value']!=='1')throw new DomainException('STOCK_DENIED');
+                      $h=$db->query("SELECT stock_quantity,expires>NOW() AS active FROM qa_combo_wc_reserved_stock WHERE order_id=$oid AND product_id=$pid FOR UPDATE")->fetch_all(MYSQLI_ASSOC);
+                      if(count($h)!==1||(float)$h[0]['stock_quantity']!==1.0||(int)$h[0]['active']!==1)throw new DomainException('HOLD_DENIED');
+                      $meta=(int)$stock[0]['meta_id'];
+                      $db->query("UPDATE qa_combo_postmeta SET meta_value='0' WHERE meta_id=$meta AND post_id=$pid AND meta_key='_stock' AND meta_value='1'");
+                      if($db->affected_rows!==1)throw new DomainException('STOCK_WRITE_DENIED');
+                      // Expiry checked again at the actual hold consumption.
+                      $db->query("DELETE FROM qa_combo_wc_reserved_stock WHERE order_id=$oid AND product_id=$pid AND stock_quantity=1 AND expires>NOW()");
+                      if($db->affected_rows!==1)throw new DomainException('HOLD_WRITE_DENIED');
+                      ++$writes;
+                      if($profile==='rollback'&&$idx===0)throw new DomainException('INJECTED_AFTER_FIRST');
+                  }
+                  $db->query("UPDATE qa_combo_research_fence SET state='CONSUMED' WHERE order_id=$oid AND generation=$generation AND state='READY'");
+                  if($db->affected_rows!==1)throw new DomainException('FENCE_WRITE_DENIED');
+                  $db->query("INSERT INTO qa_combo_research_journal VALUES ($oid,$generation,'$proof')");
+                  if($profile==='ack')touch("$control/arm");
+                  $committing=true;
+                  $db->query('COMMIT');$result='COMMITTED_RESEARCH';
+              }catch(DomainException $e){
+                  if($committing)throw $e;$db->rollback();$result=$e->getMessage();
+              }catch(mysqli_sql_exception $e){
+                  if(!$committing||$profile!=='ack')throw $e;
+                  $result='RECONCILE_ONLY';echo 'COMMIT EXCEPTION '.$e->getCode().PHP_EOL;
+                  // Do not retry COMMIT, rollback or re-execute when outcome is unknown.
+              }finally{if(is_file("$control/arm"))unlink("$control/arm");}
+              $expected=match($profile){'normal','foreign-after'=>'COMMITTED_RESEARCH','rollback'=>'INJECTED_AFTER_FIRST','stale'=>'FENCE_DENIED','expired'=>'HOLD_DENIED','foreign-before'=>'STOCK_DENIED','ack'=>'RECONCILE_ONLY'};
+              ck('expected research outcome',$result===$expected);
+              ck('expected precommit write count',$writes===match($profile){'normal','foreign-after','ack'=>2,'stale'=>0,default=>1});
+              if($profile==='ack'){ck('real commit OK withheld',is_file("$control/ack-withheld")&&!is_file("$control/fault-error"));ck('single COMMIT attempt',(int)file_get_contents("$control/hits")===1);}
+              file_put_contents("$dir/result",$result);echo "ATOMIC EXEC $mode $profile $n PASS / 0 FAIL\n";exit;
+          }
+          // Read-only independent snapshot of exact rows, no automatic promotion/compensation.
+          $db->query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+          $s=snapshot($db,$oid,$ids);$db->commit();
+          $done=in_array($profile,['normal','ack','foreign-after'],true);
+          $expectedStock=match($profile){'normal','ack'=>[0,0],'foreign-after'=>[0,-1],'foreign-before'=>[1,0],default=>[1,1]};
+          $expectedHold=$done?[[],[]]:($profile==='expired'?[[1,1],[1,0]]:[[1,1],[1,1]]);
+          ck('independent exact physical stock snapshot',$s['stock']===$expectedStock);
+          ck('independent exact hold rows',$s['hold']===$expectedHold);
+          ck('fence and journal atomic with stock',$s['fence']['state']===($done?'CONSUMED':'READY')&&(int)$s['fence']['generation']===2&&count($s['journal'])===($done?1:0));
+          ck('exact journal proof or absence',!$done||((int)$s['journal'][0]['generation']===2&&$s['journal'][0]['proof']===$proof));
+          $items=array_values($o->get_items('line_item'));
+          ck('native order intentionally unchanged',count($items)===2&&$o->has_status('pending')&&!$o->get_date_paid()&&!$o->get_data_store()->get_stock_reduced($oid));
+          ck('no native reduction markers fabricated',count(array_filter($items,fn($x)=>$x->get_meta('_reduced_stock',true)!==''))===0);
+          $result=file_get_contents("$dir/result");
+          ck('unknown commit not automatically promoted',$profile!=='ack'||$result==='RECONCILE_ONLY');
+          echo "ATOMIC OBSERVATION mode=$mode profile=$profile stock=".implode(',',$s['stock'])." fence=".$s['fence']['state']." journal=".count($s['journal'])." caller=$result\n";
+          echo "ATOMIC READ $mode $profile $n PASS / 0 FAIL (research only)\n";
+          PHP
+          php8.3 -l "$qa/atomic.php"
+          export QA_ATOMIC_DIR="$qa/init";mkdir "$QA_ATOMIC_DIR"
+          php8.3 "$qa/atomic.php" "$FAULT_MODE" normal init
+          cat > "$qa/insert-proxy.py" <<'PY'
+          import os,sys,socket,select,threading,re
+          from pathlib import Path
+          assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted" and os.getenv("GITHUB_REF")=="refs/heads/qa/combo-wp-preview-native-20261204"
+          mode,stage,work=sys.argv[1:]
+          assert mode in ("legacy","hpos") and stage=="commit"
+          work=Path(work).resolve()
+          assert work.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
+          front="/var/run/mysqld/mysqld.sock"
+          back="/var/run/mysqld/sangit-native-backend.sock"
+          target=re.compile(rb"^\s*COMMIT\s*;?\s*$",re.I)
+          def matches(m,p):
+              return True
+          lock=threading.Lock(); hits=0
+          def exact(s,n):
+              data=b""
+              while len(data)<n:
+                  part=s.recv(n-len(data))
+                  if not part: raise EOFError()
+                  data+=part
+              return data
+          def packet(s):
+              h=exact(s,4); n=int.from_bytes(h[:3],"little")
+              if n>1048576: raise ValueError("packet limit")
+              return h,exact(s,n)
+          def handle(c):
+              global hits
+              try:
+                  with c, socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as d:
+                      d.connect(back);c.settimeout(15);d.settimeout(15)
+                      while True:
+                          rr,_,_=select.select([c,d],[],[],30)
+                          if not rr:return
+                          for source in rr:
+                              h,p=packet(source)
+                              m=target.match(p[1:]) if source is c and h[3]==0 and p[:1]==b"\x03" and (work/"arm").exists() else None
+                              if m and matches(m,p):
+                                  with lock:
+                                      hits+=1; number=hits
+                                      (work/"hits").write_text(str(hits))
+                                  if number==1:
+                                      d.sendall(h+p)
+                                      rh,rp=packet(d)
+                                      if rh[3]!=1 or rp[:1]!=b"\x00":
+                                          (work/"fault-error").write_text("target did not return OK")
+                                          c.sendall(rh+rp);return
+                                      (work/"ack-withheld").write_text("server OK withheld")
+                                      c.shutdown(socket.SHUT_RDWR);return
+                              (d if source is c else c).sendall(h+p)
+              except (EOFError,ConnectionError,TimeoutError,OSError):pass
+              except Exception as e:
+                  (work/"fault-error").write_text(type(e).__name__)
+          with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+              listener.bind(front);os.chmod(front,0o777);listener.listen(32)
+              (work/"ready").touch()
+              while True:
+                  c,_=listener.accept();threading.Thread(target=handle,args=(c,),daemon=True).start()
+          PY
+          mkdir "$qa/proxy"
+          [[ -S /var/run/mysqld/mysqld.sock && ! -e /var/run/mysqld/sangit-native-backend.sock ]] || exit 77
+          sudo mv /var/run/mysqld/mysqld.sock /var/run/mysqld/sangit-native-backend.sock
+          proxy=''
+          trap 'if [[ -n "$proxy" ]]; then kill "$proxy" 2>/dev/null || true; wait "$proxy" 2>/dev/null || true; fi; sudo rm -f /var/run/mysqld/mysqld.sock; docker rm -f "$container" >/dev/null 2>&1 || true; sudo rm -f /var/run/mysqld/sangit-native-backend.sock; rm -rf -- "$qa"' EXIT
+          python3 "$qa/insert-proxy.py" "$FAULT_MODE" "$FAULT_STAGE" "$qa/proxy" > "$qa/proxy.log" 2>&1 &
+          proxy=$!
+          for i in {1..100}; do [[ ! -f "$qa/proxy/ready" ]] || break; sleep 0.05; done
+          [[ -f "$qa/proxy/ready" ]] || { cat "$qa/proxy.log"; exit 1; }
+          export QA_PROXY_DIR="$qa/proxy"
+          python3 -m py_compile "$qa/insert-proxy.py"
+          for profile in normal rollback stale expired foreign-before foreign-after ack; do
+            export QA_ATOMIC_DIR="$qa/atomic-$profile";mkdir "$QA_ATOMIC_DIR"
+            php8.3 "$qa/atomic.php" "$FAULT_MODE" "$profile" seed
+            php8.3 "$qa/atomic.php" "$FAULT_MODE" "$profile" order
+            if [[ $profile == foreign-before ]]; then php8.3 "$qa/atomic.php" "$FAULT_MODE" "$profile" outside; fi
+            php8.3 "$qa/atomic.php" "$FAULT_MODE" "$profile" execute | tee "$QA_ATOMIC_DIR/exec.txt"
+            expected=3; [[ $profile != ack ]] || expected=5
+            grep -Fx "ATOMIC EXEC $FAULT_MODE $profile $expected PASS / 0 FAIL" "$QA_ATOMIC_DIR/exec.txt"
+            if [[ $profile == foreign-after ]]; then php8.3 "$qa/atomic.php" "$FAULT_MODE" "$profile" outside; fi
+            php8.3 "$qa/atomic.php" "$FAULT_MODE" "$profile" read | tee "$QA_ATOMIC_DIR/read.txt"
+            grep -Fx "ATOMIC READ $FAULT_MODE $profile 7 PASS / 0 FAIL (research only)" "$QA_ATOMIC_DIR/read.txt"
+          done
+          echo 'ATOMIC STOCK RESEARCH SCOPED QA PASS / NO DEPLOY'
