@@ -283,7 +283,7 @@ jobs:
           def replace(path,a,b):
               f=p/path;s=f.read_text();assert s.count(a)==1,(path,a)
               f.write_text(s.replace(a,b))
-          replace('woo-port.php',"$o->add_meta_data(self::META.'operation',$op,true);","$o->add_meta_data(self::META.'operation',$op,true);\n        $o->add_meta_data('_sangit_combo_qa_op_'.$op,'1',true);")
+          replace('woo-port.php',"$o->add_meta_data(self::META.'operation',$op,true);","$o->add_meta_data(self::META.'operation',$op,true);\n        $o->add_meta_data('_sangit_combo_qa_op_'.substr($op,0,30),$op,true);")
           # WC 11.3.1 save() swallows Exception; fixture-only subtype propagates it.
           replace('woo-port.php','final class WooPort {',r"""final class StrictQaOrder extends \WC_Order {
               protected function handle_exception($e,$message='Error') {
@@ -297,7 +297,7 @@ jobs:
               $ids=wc_get_orders(['limit'=>33,'return'=>'ids','type'=>'shop_order','status'=>array_keys(wc_get_order_statuses())]);
               if(!is_array($ids)||count($ids)>32)throw new RuntimeException('scan_incomplete');""","""    require_once __DIR__.'/indexed-locator.php';
               $ids=qa_indexed_ids($x['operation']);""")
-          replace('read-order-worker.php',"if($op!==$x['operation'])continue;","if($op!==$x['operation']||$o->get_meta('_sangit_combo_qa_op_'.$op,true)!=='1')throw new RuntimeException('marker_mismatch');")
+          replace('read-order-worker.php',"if($op!==$x['operation'])continue;","if($op!==$x['operation']||$o->get_meta('_sangit_combo_qa_op_'.substr($op,0,30),true)!==$op)throw new RuntimeException('marker_mismatch');")
           PY
           cat > "$qa/r5/qa/indexed-locator.php" <<'PHP'
           <?php
@@ -307,7 +307,7 @@ jobs:
           function qa_indexed_ids(string $op,bool $explain=false):array {
               Scope::check();
               if(!preg_match('/\A[a-f0-9]{64}\z/D',$op))throw new RuntimeException('operation');
-              $key='_sangit_combo_qa_op_'.$op;
+              $key='_sangit_combo_qa_op_'.substr($op,0,30);
               $hpos=OrderUtil::custom_orders_table_usage_is_enabled();
               $table=$hpos?'qa_combo_wc_orders_meta':'qa_combo_postmeta';
               $column=$hpos?'order_id':'post_id';
@@ -328,7 +328,7 @@ jobs:
                   if($explain){if(count($rows)!==1||$rows[0]['key']!==$index||!in_array($rows[0]['type'],['ref','range','const'],true))throw new RuntimeException('index_plan');return $rows;}
                   if(count($rows)>2)throw new RuntimeException('too_many_matches');
                   $out=[];
-                  foreach($rows as $r){$id=(int)$r['id'];if($id<1||$r['meta_key']!==$key||$r['meta_value']!=='1'||in_array($id,$out,true))throw new RuntimeException('marker_invalid');$out[]=$id;}
+                  foreach($rows as $r){$id=(int)$r['id'];if($id<1||$r['meta_key']!==$key||$r['meta_value']!==$op||in_array($id,$out,true))throw new RuntimeException('marker_invalid');$out[]=$id;}
                   return $out;
               }finally{$db->close();}
           }
@@ -358,7 +358,7 @@ jobs:
           [$raw,$stored,$intent,$op]=$make();$id=$port->create($snap,$op);$o=wc_get_order($id);$o->update_meta_data('_sangit_combo_qa_owner',h('foreign'));$o->save();
           ck('foreign marker not hidden by query',qa_indexed_ids($op)===[$id]&&$denied(fn()=>$adapter->findAll($owner,$op)));
           $before=$port->creates;ck('foreign marker blocks creation',$coordinator->submit($raw,$stored,$snap,$now)['state']==='RECONCILE_ONLY'&&$port->creates===$before);$clean($id);
-          [$raw,$stored,$intent,$op]=$make();$id=$port->create($snap,$op);$o=wc_get_order($id);$o->update_meta_data('_sangit_combo_qa_op_'.$op,'wrong');$o->save();
+          [$raw,$stored,$intent,$op]=$make();$id=$port->create($snap,$op);$o=wc_get_order($id);$o->update_meta_data('_sangit_combo_qa_op_'.substr($op,0,30),'wrong');$o->save();
           ck('corrupt marker denied',$denied(fn()=>qa_indexed_ids($op)));$clean($id);
           [$raw,$stored,$intent,$op]=$make();$ids=[];for($i=0;$i<3;$i++)$ids[]=$port->create($snap,$op);
           ck('three matches fail closed',$denied(fn()=>qa_indexed_ids($op)));foreach($ids as $id)$clean($id);
@@ -377,7 +377,7 @@ jobs:
           // Missing marker after an otherwise complete order must not permit a replay or new write.
           [$raw,$stored,$intent,$op]=$make();$result=$coordinator->submit($raw,$stored,$snap,$now);
           ck('complete order before marker loss',$result['state']==='VERIFIED_OFFLINE');
-          $id=$result['order_id'];$o=wc_get_order($id);$o->delete_meta_data('_sangit_combo_qa_op_'.$op);$o->save();$before=$port->creates;
+          $id=$result['order_id'];$o=wc_get_order($id);$o->delete_meta_data('_sangit_combo_qa_op_'.substr($op,0,30));$o->save();$before=$port->creates;
           ck('completed ledger marker lost fails closed',qa_indexed_ids($op)===[]&&$coordinator->submit($raw,$stored,$snap,$now)['state']==='RECONCILE_ONLY'&&$port->creates===$before);$clean($id);
           // Existing authoritative snapshot and confirmation guards: no runtime tax enable or real guest.
           [$raw,$stored,$intent,$op]=$make();$before=$port->creates;
