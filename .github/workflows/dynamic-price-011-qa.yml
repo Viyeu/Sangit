@@ -1,0 +1,45 @@
+name: Dynamic price integration 0.1.1 isolated QA
+on:
+  push:
+    branches: [qa/dynamic-price-011-20261204]
+permissions:
+  contents: read
+jobs:
+  php83:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact payload and PHP 8.3 regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd qa/dynamic-price
+          base64 -d payload.b64 > candidate.tar.xz
+          echo '00e5513dbb826062e87b640b6dd44b2305f5870141f4e220f8a669eae999efbe  candidate.tar.xz' | sha256sum -c -
+          mkdir candidate
+          tar -xJf candidate.tar.xz -C candidate
+          cd candidate
+          echo 'cf401afd97b2c51aab619afbb9c9b766f4f57d0f80b33a5ebe79a718ed4f9f01  after/service-price-render.php' | sha256sum -c -
+          echo 'd9b18fb37fe78ea9041d7b3f873b679389ec3d8a65baf5c78c415380dcc13c8a  before/service-price-render.php' | sha256sum -c -
+          command -v php8.3
+          mkdir -p "$RUNNER_TEMP/price-bin"
+          ln -s "$(command -v php8.3)" "$RUNNER_TEMP/price-bin/php"
+          export PATH="$RUNNER_TEMP/price-bin:$PATH"
+          php -v
+          php -r 'if (PHP_MAJOR_VERSION !== 8 || PHP_MINOR_VERSION !== 3) exit(1);'
+          find . -name '*.php' -print0 | xargs -0 -n1 php -l
+          python3 tests/run.py | tee "$RUNNER_TEMP/render-results.txt"
+          grep -F 'RESULT 28/28 PASS' "$RUNNER_TEMP/render-results.txt"
+          php tests/previous-pilot.php | tee "$RUNNER_TEMP/helper-results.txt"
+          grep -F 'RESULT 40 PASS / 0 FAIL' "$RUNNER_TEMP/helper-results.txt"
+          echo 'CI regression 68/68 PASS'
+      - name: Native WordPress isolated integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/price-bin:$PATH"
+          cd qa/dynamic-price
+          bash native-wp.sh
