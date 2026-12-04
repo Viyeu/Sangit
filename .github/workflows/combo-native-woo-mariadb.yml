@@ -1,4 +1,4 @@
-name: SangIT native WooCommerce MariaDB isolated QA
+name: SangIT native WooCommerce MariaDB and R4 isolated QA
 on:
   push:
     branches: ['qa/combo-wp-preview-native-20261204']
@@ -67,5 +67,35 @@ jobs:
           assert "P4/P5 NATIVE CONCURRENCY AND GATEWAY QA PASS / NO DEPLOY" in tail
           p.with_name('run-mariadb-derived.sh').write_text(head+bootstrap+core+tail)
           PY
+          bash -n qa/combo-p3b-016/run-mariadb-derived.sh
+          # Extend only the derived QA runner after the existing native tests and cleanup.
+          cat >> qa/combo-p3b-016/run-mariadb-derived.sh <<'R4'
+          r4="$qa/r4"
+          mkdir "$r4"
+          base64 -d "$profile/p4p5/r4-qa-only.b64" > "$qa/r4.tar.xz"
+          echo "f12006b2e45026da7667b13ca1e0b92ef52fbbecedcad3a494bcab24b8ac22ff  $qa/r4.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/r4.tar.xz" -C "$r4"
+          cp -r "$p5/lib" "$r4/lib"
+          (cd "$r4"; sha256sum -c <<'SUM'
+          3f1462c595eb558cf62fcdbbeb6eceb33bb0512fd095bb2657facd0c9975b601  lib/business-policy.php
+          9fcf0c1bc50bfc81164e46615024bc3f7f2defe646bf71d653d81b52ee263963  lib/checkout-flow.php
+          5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2  lib/mysql-options.php
+          3cf64e812fa6be85b19d7e1b9a92f7bc5be7b7b109a6209100fe6f513d04be7b  lib/order-intent.php
+          8bb0ade29526b51fdee32fcd2a4d3f16ada9728e6be2244b231e2f78dcf76522  lib/quote.php
+          06aedcb2ca62bb2c1c5e5ac35a40eb5fea2067a0fcfc66cf900c821bb76bb7d8  lib/reservation.php
+          2aac71018d9fee81a8cecd12da07ba6bfaf21d0b1b3323baad88b487618f99dd  qa/coordinator-native-only.php
+          f18f9f76c5bb6f22e0e840448bf187adc7a72b604d4bb3118367557047f7f67c  qa/native-adapter.php
+          dcca5de0ad0e67f7cae5b9b7a4f41e20bdcf772e094a92087f7aa6b75042f598  qa/read-order-worker.php
+          4e98f372644a778d889685289a0146503c2f168ed28e6872e9ee9c0017071ad7  qa/test-native-adapter.php
+          8ce9973d114441cdfa5c825d92b5d025527dafe2991e202d3b1aa19a071eec5c  qa/woo-port.php
+          SUM
+          )
+          find "$r4/qa" -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            php8.3 "$r4/qa/test-native-adapter.php" "$mode" | tee "$qa/r4-$mode.txt"
+            grep -Fx "NATIVE R4 $mode 12 PASS / 0 FAIL (synthetic Woo CRUD, separate read worker, no payment)" "$qa/r4-$mode.txt"
+          done
+          R4
           bash -n qa/combo-p3b-016/run-mariadb-derived.sh
           bash qa/combo-p3b-016/run-mariadb-derived.sh
