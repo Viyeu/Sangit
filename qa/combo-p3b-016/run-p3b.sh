@@ -150,3 +150,83 @@ python3 -m venv "$qa/lifecycle-venv"
 "$qa/lifecycle-venv/bin/python" "$ui/tests/browser.py" --assets "$assets" --candidate "$ui/candidate" --php php8.3 | tee "$qa/lifecycle-browser.txt"
 grep -Fx 'ADMIN LIFECYCLE 271 PASS / 0 FAIL (local browser, synthetic legacy caller and quote)' "$qa/lifecycle-browser.txt"
 echo 'P3B.2 UI LIFECYCLE FIXTURE PASS / NO DEPLOY'
+
+
+# P3B.3: native HTTP with render-only legacy source. Disposables only.
+native="$profile/native-http"
+[[ $(git hash-object "$native/compile.py") == ee3121fdd57c93e7f957656c70eaae4e3d75eb22 ]]
+[[ $(git hash-object "$native/fixture.php") == ca9217e5210cb97dcc3c541a1bed78509b130b4b ]]
+[[ $(git hash-object "$native/browser.py") == 25bf37f72c3f99d99474b91f230415819fbbb2cf ]]
+python3 -m py_compile "$native/compile.py" "$native/browser.py"
+php8.3 -l "$native/fixture.php"
+mkdir "$qa/native-core"
+base64 -d "$repo/qa/combo-wp-preview/payload.b64" > "$qa/native-core.tar.xz"
+echo '95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  '"$qa/native-core.tar.xz" | sha256sum -c -
+tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
+(cd "$qa/native-core"; sha256sum -c SHA256SUMS)
+# Existing native fixture seeds the two synthetic products, not real store records.
+php8.3 "$qa/native-core/native.php" | tee "$qa/native-core-results.txt"
+grep -Fx 'NATIVE WP+WC 14 PASS / 0 FAIL (synthetic catalog and eligibility)' "$qa/native-core-results.txt"
+mu="$QA_WP_ROOT/wp-content/mu-plugins"
+http="$mu/combo-p3b-http"
+mkdir "$http" "$qa/http-cache"
+export QA_P3B_CACHE="$qa/http-cache"
+cp "$assets/"{panel.js,preview.js,panel.php,panel.css,quick-order-preview.php,quick-order-preview.js,quick-order-preview.css,admin-transport.js} "$http/"
+cp "$qa/native-core/"{quote.php,preview.php,wp-preview.php} "$http/"
+cp "$qa/candidate/admin-preview.php" "$http/"
+cp "$ui/candidate/admin-lifecycle.js" "$http/"
+cp "$base" "$http/production.php"
+(cd "$http"; sha256sum -c <<'SUM'
+3acc6ac25f0c3d91acfee5eaa70b28d71a576e5620176d2ed672c0eee28e417e  admin-preview.php
+6c51cfb45bc2572fd821bcf2a03e5731c0254bd24f0b505c01c205611cc46234  admin-transport.js
+a09035d1074e5d509d503343c6a330a166b654f675ae1797e03bb7c523660bce  admin-lifecycle.js
+d4b028f3f339ecbe0fc28b401ccebf809e991d35a4eb2dc7151daedca26a4207  production.php
+8bb0ade29526b51fdee32fcd2a4d3f16ada9728e6be2244b231e2f78dcf76522  quote.php
+88e3cda17943a7fde83ad101b1bbea8790f6baba3a024c2d6284249481493f37  preview.php
+a1c8fc2fa261ae030e36b66bb8ca27987222ebd42637a2aae3baa39c0d3b37eb  wp-preview.php
+SUM
+)
+# Only a QA clone flips the two release gates. The actual OFF candidate remains byte-identical.
+python3 - "$http" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]);s=(p/'production.php').read_text()
+for a in ("'enabled' => false","'service_area_confirmed' => false"):
+    assert s.count(a)==1
+    s=s.replace(a,a.replace('false','true'))
+(p/'production-on.php').write_text(s)
+PY
+python3 "$native/compile.py" "$repo/qa/combo-native-014/quick-order.php" "$http/render-only.php"
+find "$http" -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
+cp "$native/fixture.php" "$mu/combo-p3b-http-fixture.php"
+echo '127.0.0.1 combo-qa.invalid' | sudo tee -a /etc/hosts >/dev/null
+sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
+server=''
+cleanup_native(){ if [[ -n $server ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi; rm -rf -- "$qa"; }
+trap cleanup_native EXIT
+for mode in off nocache on; do
+  QA_P3B_MODE="$mode" php8.3 -S 127.0.0.1:80 -t "$QA_WP_ROOT" > "$qa/http-$mode.log" 2>&1 &
+  server=$!
+  ready=0
+  for i in {1..20}; do
+    if curl --noproxy '*' -fsS --max-time 3 http://combo-qa.invalid/wp-login.php >/dev/null; then ready=1; break; fi
+    sleep 1
+  done
+  [[ $ready == 1 ]] || { echo "HTTP bootstrap failed: $mode"; exit 1; }
+  "$qa/lifecycle-venv/bin/python" "$native/browser.py" "$mode" | tee "$qa/http-$mode-results.txt"
+  kill "$server"; wait "$server" 2>/dev/null || true; server=''
+done
+grep -Fx 'NATIVE HTTP OFF 6 PASS / 0 FAIL' "$qa/http-off-results.txt"
+grep -Fx 'NATIVE HTTP NOCACHE 5 PASS / 0 FAIL' "$qa/http-nocache-results.txt"
+grep -Fx 'NATIVE HTTP ON 62 PASS / 0 FAIL' "$qa/http-on-results.txt"
+# Cross-process atomicity smoke of the ISOLATED QA cache only, not hosting cache.
+export QA_P3B_MODE=on
+for i in {1..4}; do
+  php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";echo wp_cache_add("user_".str_repeat("f",64),1,"sangit_combo_admin_preview",2)?"ADMITTED\n":"DENIED\n";' > "$qa/cache-$i.txt" &
+done
+wait
+[[ $(grep -hxc ADMITTED "$qa"/cache-*.txt | awk '{s+=$1}END{print s}') == 1 ]]
+echo 'PASS isolated atomic cache: 1/4 admissions across native WP processes'
+unset QA_P3B_MODE
+php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(count(wc_get_orders(["limit"=>1,"return"=>"ids","type"=>"shop_order"]))!==0||wc_get_product(70538)->get_stock_quantity()!==5||wc_get_product(70540)->get_stock_quantity()!==5)exit(1);echo "PASS no orders and unchanged synthetic stock\n";'
+echo 'P3B.3 NATIVE HTTP QA PASS / NO DEPLOY'
