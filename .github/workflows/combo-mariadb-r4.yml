@@ -1,0 +1,270 @@
+name: SangIT Combo R4 MariaDB Native Adapter QA
+on:
+  push:
+    branches: ['qa/combo-wp-preview-native-20261204']
+    paths: ['.github/workflows/combo-mariadb-r4.yml']
+permissions:
+  contents: read
+jobs:
+  native-maria-woo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: MariaDB exact fixture replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP ]] || exit 77
+          repo=$PWD
+          profile="$repo/qa/combo-p3b-016"
+          [[ $(git hash-object "$profile/run-p3b.sh") == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-apcu
+          qa=$(mktemp -d "$RUNNER_TEMP/combo-maria-wc.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          # Fresh WordPress/Woo, never a copy of a live database or wp-config.
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://wordpress.org/latest.tar.gz -o "$qa/wp.tar.gz"
+          curl --proto '=https' -fsSL --retry 2 --max-time 90 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$qa/woo.zip"
+          (cd "$qa"; sha256sum -c <<'SUM'
+          053857d980eaee8702c617c685948becb9be2523ba0dcbc98e4dbb2300367c79  wp.tar.gz
+          1502600c738840f7f9ebfa2f11e1aaff087221a5fc5a2006c51be2d874ae2a09  woo.zip
+          SUM
+          )
+          tar -xzf "$qa/wp.tar.gz" -C "$qa"
+          unzip -q "$qa/woo.zip" -d "$qa/wordpress/wp-content/plugins"
+          export QA_WP_ROOT="$qa/wordpress" WP_ENVIRONMENT_TYPE=local
+          # Fresh MariaDB container only; exact socket expected by the already-tested fixture.
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          sudo systemctl stop mysql.service
+          [[ ! -S /var/run/mysqld/mysqld.sock ]] || exit 77
+          sudo install -d -m 0777 /var/run/mysqld
+          image='mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760'
+          container=sangit-combo-maria-qa
+          ! docker inspect "$container" >/dev/null 2>&1 || exit 77
+          docker run -d --name "$container" --network none -e MARIADB_ROOT_PASSWORD=synthetic-fixture-only -v /var/run/mysqld:/var/run/mysqld "$image"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$qa"' EXIT
+          socket=/var/run/mysqld/mysqld.sock
+          db=(docker exec -i -e MYSQL_PWD=synthetic-fixture-only "$container" mariadb -uroot --protocol=socket --socket="$socket")
+          ready=0
+          for i in {1..30}; do
+            if [[ -S $socket ]] && "${db[@]}" -Nse "SELECT VERSION()" 2>/dev/null | grep -q '^10\.6\.28-MariaDB'; then ready=1; break; fi
+            sleep 1
+          done
+          [[ $ready == 1 ]] || { docker logs "$container"; exit 1; }
+          "${db[@]}" -Nse "SELECT VERSION()"
+          [[ $("${db[@]}" -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='sangit_combo_qa'") == 0 ]] || exit 77
+          "${db[@]}" <<'SQL'
+          CREATE DATABASE sangit_combo_qa;
+          CREATE USER 'sangit_combo_qa'@'localhost' IDENTIFIED BY 'disposable-combo-qa-only';
+          GRANT ALL PRIVILEGES ON sangit_combo_qa.* TO 'sangit_combo_qa'@'localhost';
+          SQL
+          cat > "$QA_WP_ROOT/wp-config.php" <<'PHP'
+          <?php
+          define('DB_NAME','sangit_combo_qa');
+          define('DB_USER','sangit_combo_qa');
+          define('DB_PASSWORD','disposable-combo-qa-only');
+          define('DB_HOST','localhost:/var/run/mysqld/mysqld.sock');
+          define('DB_CHARSET','utf8mb4');
+          define('DB_COLLATE','');
+          define('WP_HOME','http://combo-qa.invalid');
+          define('WP_SITEURL',WP_HOME);
+          define('WP_HTTP_BLOCK_EXTERNAL',true);
+          define('DISABLE_WP_CRON',true);
+          define('AUTOMATIC_UPDATER_DISABLED',true);
+          define('WP_DEBUG',false);
+          $table_prefix='qa_combo_';
+          if (!defined('ABSPATH')) define('ABSPATH',__DIR__.'/');
+          require_once ABSPATH.'wp-settings.php';
+          PHP
+          mkdir "$QA_WP_ROOT/wp-content/mu-plugins"
+          cat > "$QA_WP_ROOT/wp-content/mu-plugins/qa-no-mail.php" <<'PHP'
+          <?php
+          if (DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local') exit(77);
+          add_filter('pre_wp_mail','__return_true');
+          PHP
+          php8.3 -r 'define("WP_INSTALLING",true);require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||get_bloginfo("version")!=="7.1.5"||is_blog_installed())exit(77);require_once ABSPATH."wp-admin/includes/upgrade.php";wp_install("Combo isolated QA","qa_admin","qa@example.invalid",false,"","qa-disposable-password");wp_installing(false);update_option("woocommerce_currency","VND");update_option("woocommerce_calc_taxes","no");update_option("woocommerce_manage_stock","yes");require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("woocommerce/woocommerce.php");if(is_wp_error($e))throw new RuntimeException($e->get_error_message());echo "PASS disposable bootstrap\n";'
+          
+          mkdir "$qa/native-core"
+          base64 -d "$repo/qa/combo-wp-preview/payload.b64" > "$qa/native-core.tar.xz"
+          echo '95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  '"$qa/native-core.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
+          (cd "$qa/native-core"; sha256sum -c SHA256SUMS)
+          
+          native="$profile/native-http"
+          [[ $(git hash-object "$native/seed.php") == 121042ef2cf586d307f9d64a7c63701b8c26052f ]]
+          php8.3 "$native/seed.php" | tee "$qa/seed.txt"
+          grep -Fx 'HTTP FIXTURE SEED PASS' "$qa/seed.txt"
+          # Exact P4/P5 0.2.0 APCu native fork test. Disposable hosted runner only.
+          mkdir "$qa/p4-apcu"
+          base64 -d "$profile/p4p5/apcu.b64" > "$qa/p4-apcu.tar.xz"
+          echo "8963a92c1b2287f1275f47477602118273194556c6d32c4d95d07ac4a788e1fb  $qa/p4-apcu.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/p4-apcu.tar.xz" -C "$qa/p4-apcu"
+          (cd "$qa/p4-apcu"; sha256sum -c <<'SUM'
+          7730c1da6d3358dbc46ac5b427450a06f7e19a1d9bfa7ad4a7e40912c67d17be  lib/rate-limiter.php
+          6cf17e5703bd8acfe3f82794643e55250a23a7725ac7f10c5159ff8e36d4bd7c  tests/native-apcu.php
+          SUM
+          )
+          if ! php8.3 -d apc.enable_cli=1 -r 'exit(function_exists("apcu_enabled")&&apcu_enabled()?0:1);'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends php8.3-apcu
+          fi
+          php8.3 -l "$qa/p4-apcu/lib/rate-limiter.php"
+          php8.3 -l "$qa/p4-apcu/tests/native-apcu.php"
+          php8.3 -d apc.enable_cli=1 "$qa/p4-apcu/tests/native-apcu.php" | tee "$qa/p4-apcu-results.txt"
+          grep -Fx 'NATIVE CLI APCU 3 PASS / 0 FAIL (fork shared segment only; NOT hosting LSAPI proof)' "$qa/p4-apcu-results.txt"
+          
+          
+          
+          # Native Woo P4/P5 0.2.1 QA only. Reuse the already verified disposable WP fixture.
+          p5="$qa/p4p5-native"
+          mkdir "$p5"
+          cat "$profile/p4p5/woo-01.b64" "$profile/p4p5/woo-02.b64" "$profile/p4p5/woo-03.b64" "$profile/p4p5/woo-04.b64" | base64 -d > "$qa/p4p5-native.tar.xz"
+          echo "5a75db2fc314b8254265fdecf436bd91d745e97e301657ff8cad0efe7cf3e717  $qa/p4p5-native.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/p4p5-native.tar.xz" -C "$p5"
+          mkdir -p "$p5/tests"
+          cp "$qa/native-core/quote.php" "$p5/lib/quote.php"
+          cp "$qa/p4-apcu/lib/rate-limiter.php" "$p5/lib/rate-limiter.php"
+          cp "$qa/p4-apcu/tests/native-apcu.php" "$p5/tests/native-apcu.php"
+          echo "eab0cebf4d057476da015b019f922d3102033e7ddca68429cf5e0b520658c40c  $p5/native/run-native.sh" | sha256sum -c -
+          # 0.2.2 compatibility repair. Verify the original artifact before deriving a reviewed candidate.
+          (cd "$p5"; sha256sum -c native-SHA256SUMS)
+          python3 - "$p5" <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          import sys
+          root=Path(sys.argv[1])
+          p=root/'lib/mysql-options.php'
+          s=p.read_text()
+          assert sha256(p.read_bytes()).hexdigest()=='34b23e844498ac1d4fad68bae7e310ebfb0eb94a3a3319c571f903483c483d97'
+          a="""        $r=$this->one('SELECT @@in_transaction AS in_tx, @@autocommit AS autocommit');
+                  if(!$r||(string)$r['in_tx']!=='0'||(string)$r['autocommit']!=='1')throw new \\RuntimeException('existing_tx');
+                  if(!$this->db->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')||!$this->db->begin_transaction())throw new \\RuntimeException('begin');"""
+          b="""        // MySQL does not expose MariaDB's @@in_transaction variable.
+                  $r=$this->one('SELECT @@session.autocommit AS autocommit');
+                  if(!$r||(string)$r['autocommit']!=='1')throw new \\RuntimeException('existing_tx');
+                  // Next-transaction SET (not SESSION) rejects an already active transaction on both engines.
+                  // Never issue BEGIN or rollback on failure: either could affect a caller-owned transaction.
+                  try {
+                      if(!$this->db->query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'))throw new \\RuntimeException('transaction_gate',$this->db->errno);
+                  } catch(\\Throwable $e) {
+                      throw new \\RuntimeException((int)$e->getCode()===1568?'existing_tx':'transaction_gate',0,$e);
+                  }
+                  if(!$this->db->begin_transaction())throw new \\RuntimeException('begin');"""
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          assert sha256(p.read_bytes()).hexdigest()=='5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2'
+          p=root/'native/woo-test.php'
+          s=p.read_text()
+          a='$ledger=new Reservation(new MySqlOptions($db,$table,false,true));'
+          b="""// Reproduce the original prepare fault on MySQL; MariaDB is allowed to support it.
+          $originalErrno=0;try{$old=$db->prepare('SELECT @@in_transaction AS in_tx, @@autocommit AS autocommit');if($old===false)$originalErrno=$db->errno;else $old->close();}catch(mysqli_sql_exception $e){$originalErrno=$e->getCode();}
+          $isMaria=str_contains(strtolower($db->server_info),'mariadb');
+          ck('original transaction guard diagnostic', $isMaria?$originalErrno===0:$originalErrno===1193);
+          echo 'DB engine '.($isMaria?'MariaDB':'MySQL').' original_prepare_errno='.$originalErrno.PHP_EOL;
+          $rows=new MySqlOptions($db,$table,false,true);
+          // Guard against caller-owned transactions, including a real uncommitted write.
+          $probe='sangit_combo_qa_tx_'.bin2hex(random_bytes(12));
+          $peer=new mysqli('localhost',DB_USER,DB_PASSWORD,DB_NAME,0,'/var/run/mysqld/mysqld.sock');
+          $db->begin_transaction();
+          try {
+           $i=$db->prepare("INSERT INTO qa_combo_options (option_name,option_value,autoload) VALUES (?,'fixture','no')");$i->bind_param('s',$probe);$i->execute();$i->close();
+           $called=false;$denied=false;try{$rows->atomic(function()use(&$called){$called=true;});}catch(RuntimeException $e){$denied=$e->getMessage()==='existing_tx';}
+           ck('existing transaction denied before callback',$denied&&!$called);
+           $q=$peer->prepare('SELECT COUNT(*) AS n FROM qa_combo_options WHERE option_name=?');$q->bind_param('s',$probe);$q->execute();ck('caller transaction not committed',(int)$q->get_result()->fetch_assoc()['n']===0);$q->close();
+           $q=$db->prepare('SELECT COUNT(*) AS n FROM qa_combo_options WHERE option_name=?');$q->bind_param('s',$probe);$q->execute();ck('caller transaction not rolled back',(int)$q->get_result()->fetch_assoc()['n']===1);$q->close();
+          }finally{$db->rollback();$peer->close();}
+          $db->autocommit(false);try{$denied=false;try{$rows->atomic(static fn()=>throw new LogicException('unexpected callback'));}catch(RuntimeException $e){$denied=$e->getMessage()==='existing_tx';}ck('autocommit disabled denied',$denied);}finally{$db->autocommit(true);}
+          ck('transaction gate restored',$rows->atomic(static fn()=>true)===true);
+          $ledger=new Reservation($rows);"""
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          assert sha256(p.read_bytes()).hexdigest()=='a003145808682a53c14bcce630f3b635be9a3efd93cc5fe427340ee30e214e48'
+          p=root/'native-SHA256SUMS'
+          s=p.read_text()
+          for old,new in [('34b23e844498ac1d4fad68bae7e310ebfb0eb94a3a3319c571f903483c483d97','5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2'),('d1920f570ef2658620054f468b234368a6bb6e1f1ce3eb12947ab6bd93dfee6c','a003145808682a53c14bcce630f3b635be9a3efd93cc5fe427340ee30e214e48')]:
+              assert s.count(old)==1
+              s=s.replace(old,new)
+          p.write_text(s)
+          PY
+          php8.3 -l "$p5/lib/mysql-options.php"
+          bash "$p5/native/run-native.sh"
+          
+          
+          # P4/P5 concurrent native order and exact VietQR gateway QA. Disposable DB only.
+          [[ $(git hash-object "$profile/p4p5/extra.php") == a43280aed76153769c38502a05647f2b44f53af2 ]]
+          [[ $(git hash-object "$profile/p4p5/gateway-1.0.3.php") == 470e348af4c010e304ab2b916f7c7235b7ab90de ]]
+          echo "5e28e866375277a77e81fbdd0de9d42367959d4bbfd6c9aecac89eacaa3e3fd4  $profile/p4p5/gateway-1.0.3.php" | sha256sum -c -
+          cp "$profile/p4p5/extra.php" "$p5/native/extra.php"
+          php8.3 -l "$p5/native/extra.php"
+          gateway="$QA_WP_ROOT/wp-content/plugins/sangit-vietqr-payment/sangit-vietqr-payment.php"
+          mkdir "$(dirname "$gateway")"
+          cp "$profile/p4p5/gateway-1.0.3.php" "$gateway"
+          # Synthetic, deliberately non-real bank and account. No real QR fetch or payment.
+          php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_sangit_vietqr_settings",["enabled"=>"yes","bank_id"=>"QATEST","account_no"=>"QAFIXTURE","account_name"=>"QA ONLY","note_prefix"=>"QA","template"=>"compact2"]);require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("sangit-vietqr-payment/sangit-vietqr-payment.php");if(is_wp_error($e))throw new RuntimeException("fixture activation");echo "PASS disposable gateway fixture activation\n";'
+          php8.3 "$p5/native/extra.php" original | tee "$qa/gateway-original.txt"
+          grep -Fx 'GATEWAY ORIGINAL DEFECT REPRODUCTION 3 PASS / NOT ACCEPTANCE' "$qa/gateway-original.txt"
+          # Derive reviewed payment-instructions guard ONLY in disposable QA, preserve original source.
+          python3 - "$gateway" <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          import sys
+          p=Path(sys.argv[1])
+          s=p.read_text()
+          assert sha256(p.read_bytes()).hexdigest()=='5e28e866375277a77e81fbdd0de9d42367959d4bbfd6c9aecac89eacaa3e3fd4'
+          pairs=[
+          ("if ( ! $order || $this->id !== $order->get_payment_method() ) {","if ( ! $order instanceof WC_Order || ! $this->can_render_payment( $order ) ) {"),
+          ("if ( $sent_to_admin || ! $order instanceof WC_Order || $this->id !== $order->get_payment_method() ) {","if ( $sent_to_admin || ! $order instanceof WC_Order || ! $this->can_render_payment( $order ) ) {"),
+          ("if ( '' === $this->bank_id || '' === $this->account_no || 'VND' !== $order->get_currency() ) {","if ( ! $this->can_render_payment( $order ) ) {"),
+          ]
+          for a,b in pairs:
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          a="\t\t\tprivate function get_qr_url( WC_Order $order ) {"
+          b="""\t\t\t/** Only unpaid, payable VND orders may expose bank instructions. */
+          \t\t\tprivate function can_render_payment( WC_Order $order ) {
+          \t\t\t\t$amount = $order->get_total();
+          \t\t\t\treturn 'yes' === $this->enabled
+          \t\t\t\t\t&& $order->get_id() > 0
+          \t\t\t\t\t&& $this->id === $order->get_payment_method()
+          \t\t\t\t\t&& $order->has_status( array( 'pending', 'on-hold' ) )
+          \t\t\t\t\t&& ! $order->is_paid() && ! $order->get_date_paid()
+          \t\t\t\t\t&& 'VND' === $order->get_currency()
+          \t\t\t\t\t&& '' !== $this->bank_id && '' !== $this->account_no
+          \t\t\t\t\t&& is_numeric( $amount ) && is_finite( (float) $amount ) && (float) $amount > 0
+          \t\t\t\t\t&& (float) $order->get_total_refunded() === 0.0;
+          \t\t\t}
+          
+          """+a
+          assert s.count(a)==1
+          p.write_text(s.replace(a,b))
+          print("GATEWAY GUARD CANDIDATE SHA256",sha256(p.read_bytes()).hexdigest())
+          PY
+          php8.3 -l "$gateway"
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            php8.3 "$p5/native/extra.php" "$mode" | tee "$qa/extra-$mode.txt"
+          done
+          grep -Fx 'NATIVE EXTRA legacy 24 PASS / 0 FAIL (concurrent real WC CRUD, synthetic gateway, no external QR or money)' "$qa/extra-legacy.txt"
+          grep -Fx 'NATIVE EXTRA hpos 24 PASS / 0 FAIL (concurrent real WC CRUD, synthetic gateway, no external QR or money)' "$qa/extra-hpos.txt"
+          echo 'P4/P5 NATIVE CONCURRENCY AND GATEWAY QA PASS / NO DEPLOY'
+          
+          echo '5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2  '"$p5/lib/mysql-options.php" | sha256sum -c -
+          echo 'e0d129ff6b18059d7fd55f523f0f9d997c96c2d73887d5e56c72cd6b0b51c610  '"$gateway" | sha256sum -c -
+          echo 'NATIVE MARIADB WOO SCOPED PASS / NO DEPLOY'
+          # R4 exact local QA overlay, no runtime installation
+          mkdir -p "$qa/r4/lib"
+          printf '%s' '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' | base64 -d > "$qa/r4.tar.xz"
+          echo "4ed229db0eea050c475d47f70ba7b34c943d765a84b64cd268f45584e7b395b7  $qa/r4.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/r4.tar.xz" -C "$qa/r4"
+          cp "$p5/lib/"{business-policy.php,checkout-flow.php,mysql-options.php,order-intent.php,quote.php,reservation.php} "$qa/r4/lib/"
+          find "$qa/r4" -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
+          for mode in legacy hpos; do
+            QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
+            php8.3 "$qa/r4/qa/test-native-adapter.php" "$mode" | tee "$qa/r4-$mode.txt"
+            grep -Fx "NATIVE R4 $mode 12 PASS / 0 FAIL (synthetic Woo CRUD, separate read worker, no payment)" "$qa/r4-$mode.txt"
+          done
+          echo 'R4 NATIVE ADAPTER SCOPED PASS / NO DEPLOY'
