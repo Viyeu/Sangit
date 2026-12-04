@@ -73,7 +73,9 @@ jobs:
           php -l test-p3c-native.php
           php -l admin-preview-integration.php
           php -l test-p3c-admin-adapter.php
-          php test-p3c-admin-adapter.php "$RUNNER_TEMP/wordpress" "$RUNNER_TEMP/p3c-preview.html"
+          php -l test-p3c-studio.php
+          php -l p3c-http-fixture.php
+          php test-p3c-studio.php "$RUNNER_TEMP/wordpress" "$RUNNER_TEMP/p3c-preview.html" "$RUNNER_TEMP/p3c-fixture-cookies.json"
           sha256sum admin-preview-integration.php test-p3c-admin-adapter.php
           sha256sum test-p3c-native.php test-p3c-viewport.mjs
       - name: Chromium viewport QA on actual native-rendered markup
@@ -83,3 +85,11 @@ jobs:
           npm install --no-save --package-lock=false --ignore-scripts playwright@1.56.1
           npx --no-install playwright install --with-deps chromium
           node test-p3c-viewport.mjs "$RUNNER_TEMP/p3c-preview.html"
+          php -S 127.0.0.1:8765 -t "$RUNNER_TEMP/wordpress" > "$RUNNER_TEMP/p3c-http.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -f "$RUNNER_TEMP/p3c-fixture-cookies.json"' EXIT
+          for i in $(seq 1 20); do
+            if curl --silent --output /dev/null --max-time 2 http://127.0.0.1:8765/wp-login.php; then break; fi
+            sleep 1
+          done
+          node test-p3c-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
