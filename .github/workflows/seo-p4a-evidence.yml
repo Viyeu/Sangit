@@ -111,6 +111,10 @@ jobs:
           php -l p4e-review-queue.php
           php -l test-p4e-review.php
           php test-p4e-review.php
+          php -l p7a-decision.php
+          php -l test-p7a-decision.php
+          php test-p7a-decision.php
+          sha256sum p7a-decision.php test-p7a-decision.php
           php -l p5e-claim-review.php
           php -l test-p5e-claim-review.php
           P5E_DIR=$(mktemp -d /tmp/p5e-XXXXXXXX)
