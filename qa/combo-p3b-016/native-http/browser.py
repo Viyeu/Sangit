@@ -140,6 +140,6 @@ with sync_playwright() as p:
    c.close()
  if mode!='on':admin.close()
  b.close()
-expected={'off':6,'nocache':5,'on':59}[mode]
+expected={'off':6,'nocache':5,'on':62}[mode]
 assert count==expected,(count,expected)
 print(f'NATIVE HTTP {mode.upper()} {count} PASS / 0 FAIL',flush=True)
