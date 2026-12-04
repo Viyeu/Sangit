@@ -101,6 +101,11 @@ jobs:
           php -l p5h-studio-candidate.php
           php -l test-p5h-studio.php
           php test-p5h-studio.php "$RUNNER_TEMP/wordpress" "$RUNNER_TEMP/p3c-preview.html" "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          php -l p6i-http-observer-admin.php
+          php -l p6i-studio-candidate.php
+          php -l test-p6i-native.php
+          php test-p6i-native.php "$RUNNER_TEMP/wordpress"
+          sha256sum p6i-http-observer-admin.php p6i-studio-candidate.php test-p6i-native.php
           P6E_ROOT=$(mktemp -d /tmp/p6e-ledger-XXXXXXXX)
           printf '%s\n' "$P6E_ROOT" > "$RUNNER_TEMP/p6e-root"
           php -l p6e-admin.php
@@ -340,3 +345,17 @@ jobs:
           node test-p10c-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
           test "$(sha256sum "$P6E_ROOT/replay.sqlite" | cut -d' ' -f1)" = "$P6E_BEFORE"
           sha256sum test-p10c-admin-http.mjs
+          kill "$SERVER_PID"
+          wait "$SERVER_PID" 2>/dev/null || true
+          cp p6i-studio-candidate.php "$PKG/class-p2-studio.php"
+          cp p6i-http-observer-admin.php "$PKG/class-p6i-http-observer-admin.php"
+          php -d opcache.enable_cli=0 -S 127.0.0.1:8765 -t "$RUNNER_TEMP/wordpress" > "$RUNNER_TEMP/p3c-http.log" 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 20); do
+            if curl --silent --output /dev/null --max-time 2 http://127.0.0.1:8765/wp-login.php; then break; fi
+            sleep 1
+          done
+          kill -0 "$SERVER_PID"
+          node test-p6i-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          test "$(sha256sum "$P6E_ROOT/replay.sqlite" | cut -d' ' -f1)" = "$P6E_BEFORE"
+          sha256sum test-p6i-admin-http.mjs
