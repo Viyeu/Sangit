@@ -384,6 +384,7 @@ final class AISEOS_SEO_P2_Studio {
             require_once __DIR__.'/class-p4c-gsc-observation.php';
             require_once __DIR__.'/class-p4d-claim-observation.php';
             require_once __DIR__.'/class-p4e-review-queue.php';
+            require_once __DIR__.'/class-p3-inventory-evidence.php';
             require_once __DIR__.'/class-p7a-decision.php';
             require_once __DIR__.'/class-p7b-presentation.php';
             require_once __DIR__.'/class-p7c-admin.php';
