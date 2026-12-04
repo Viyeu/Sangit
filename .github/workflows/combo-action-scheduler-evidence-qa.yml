@@ -86,6 +86,9 @@ jobs:
           <?php
           if (DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local') exit(77);
           add_filter('pre_wp_mail','__return_true');
+          // Disposable fixture only: select the native table-backed store before initialization.
+          add_filter('action_scheduler_store_class',static fn()=> 'ActionScheduler_DBStore',PHP_INT_MAX);
+          add_filter('action_scheduler_logger_class',static fn()=> 'ActionScheduler_DBLogger',PHP_INT_MAX);
           PHP
           php8.3 -r 'define("WP_INSTALLING",true);require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||get_bloginfo("version")!=="7.1.5"||is_blog_installed())exit(77);require_once ABSPATH."wp-admin/includes/upgrade.php";wp_install("Combo isolated QA","qa_admin","qa@example.invalid",false,"","qa-disposable-password");wp_installing(false);update_option("woocommerce_currency","VND");update_option("woocommerce_calc_taxes","no");update_option("woocommerce_manage_stock","yes");require_once ABSPATH."wp-admin/includes/plugin.php";$e=activate_plugin("woocommerce/woocommerce.php");if(is_wp_error($e))throw new RuntimeException($e->get_error_message());echo "PASS disposable bootstrap\n";'
           
@@ -100,7 +103,7 @@ jobs:
           mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
           global $wpdb;
           if($wpdb->prefix!=='qa_combo_'||!$wpdb->dbh instanceof mysqli||!str_starts_with($wpdb->dbh->server_info,'10.6.28-MariaDB'))exit(77);
-          $store=ActionScheduler_Store::instance();$group='sangit-qa-scheduler-only';$hook='sangit_qa_scheduler_noop';$n=0;
+          $store=ActionScheduler_Store::instance();if(get_class($store)!=='ActionScheduler_DBStore')exit(77);$group='sangit-qa-scheduler-only';$hook='sangit_qa_scheduler_noop';$n=0;
           function ck(string $name,bool $ok):void{global $n;if(!$ok)throw new RuntimeException($name);++$n;echo "PASS $name\n";}
           function groupCounts($store,string $group):array{
               $r=[];foreach(['pending','in-progress','complete','failed','canceled'] as $status)$r[$status]=(int)$store->query_actions(['group'=>$group,'status'=>$status],'count');
