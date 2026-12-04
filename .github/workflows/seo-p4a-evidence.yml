@@ -96,6 +96,11 @@ jobs:
           php -l test-p5e-claim-review.php
           P5E_DIR=$(mktemp -d /tmp/p5e-XXXXXXXX)
           php test-p5e-claim-review.php "$P5E_DIR"
+          php -l p5g-storage-probe.php
+          php -l test-p5g-storage-probe.php
+          P5G_DIR=$(mktemp -d /tmp/p5g-XXXXXXXX)
+          php test-p5g-storage-probe.php "$P5G_DIR"
+          sha256sum p5g-storage-probe.php test-p5g-storage-probe.php
           sha256sum p5e-claim-review.php test-p5e-claim-review.php
           php -l p4f-review-presentation.php
           php -l test-p4f-presentation.php
