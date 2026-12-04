@@ -22,7 +22,7 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
         with:
           php-version: ${{ matrix.php }}
-          extensions: dom, mbstring
+          extensions: dom, mbstring, sodium
           coverage: none
       - name: Pin exact source and test synthetic preview
         working-directory: qa/seo-p3
@@ -42,6 +42,10 @@ jobs:
           php -l p5b-gsc-fixture.php
           php -l test-p5b-gsc-fixture.php
           php test-p5b-gsc-fixture.php
+          php -l p5d-signed-fixture.php
+          php -l test-p5d-signed-fixture.php
+          php test-p5d-signed-fixture.php
+          sha256sum p5d-signed-fixture.php test-p5d-signed-fixture.php
           sha256sum p5b-gsc-fixture.php test-p5b-gsc-fixture.php
           php -l p4d-claim-observation.php
           php -l test-p4d-claims.php
