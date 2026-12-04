@@ -42,6 +42,10 @@ jobs:
           php -l p4d-claim-observation.php
           php -l test-p4d-claims.php
           php test-p4d-claims.php
+          php -l p5a-claim-source.php
+          php -l test-p5a-claim-source.php
+          php test-p5a-claim-source.php
+          sha256sum p5a-claim-source.php test-p5a-claim-source.php claim-observed.json
           php -l p4e-review-queue.php
           php -l test-p4e-review.php
           php test-p4e-review.php
