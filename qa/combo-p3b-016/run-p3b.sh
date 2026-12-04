@@ -167,6 +167,13 @@ tar -xJf "$qa/native-core.tar.xz" -C "$qa/native-core"
 # Existing native fixture seeds the two synthetic products, not real store records.
 php8.3 "$qa/native-core/native.php" | tee "$qa/native-core-results.txt"
 grep -Fx 'NATIVE WP+WC 14 PASS / 0 FAIL (synthetic catalog and eligibility)' "$qa/native-core-results.txt"
+# CLI suite intentionally leaves no persistent pilot inventory; seed a distinct HTTP fixture.
+[[ $(git hash-object "$native/seed.php") == ddd8e68d0f4746ec921701b06814d75998727892 ]]
+php8.3 -l "$native/seed.php"
+php8.3 "$native/seed.php" | tee "$qa/http-seed.txt"
+grep -Fx 'HTTP FIXTURE SEED PASS' "$qa/http-seed.txt"
+# Independent process readback proves fixture survives CLI exit.
+php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid")exit(77);foreach([70538=>["QC-12IU36A",7490000],70540=>["GC-18IS33",11490000]] as $id=>$e){$p=wc_get_product($id);if(!$p||!$p->is_type("simple")||$p->get_sku()!==$e[0]||(int)$p->get_price()!==$e[1]||$p->get_stock_quantity()!==5||!$p->is_purchasable()||!$p->is_in_stock())exit(1);}if(!get_user_by("login","qa_combo_subscriber")||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(1);echo "PASS independent HTTP fixture readback 2/2, subscriber, zero orders\n";'
 # Read-only fixture inventory after native pricing tests. Never create/repair real products here.
 php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local")exit(77);foreach([70538,70540] as $id){$p=wc_get_product($id);echo "QA INVENTORY ".$id." ".json_encode($p?["exists"=>true,"sku"=>$p->get_sku(),"status"=>$p->get_status(),"price"=>$p->get_price(),"stock"=>$p->get_stock_quantity(),"purchasable"=>$p->is_purchasable(),"in_stock"=>$p->is_in_stock()]:["exists"=>false]).PHP_EOL;}'
 mu="$QA_WP_ROOT/wp-content/mu-plugins"
