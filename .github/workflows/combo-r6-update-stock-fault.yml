@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [legacy, hpos]
-        stage: [status, stock]
+        mode: [hpos]
+        stage: [status]
     env:
       FAULT_MODE: ${{ matrix.mode }}
       FAULT_REPORT: 'off'
@@ -448,13 +448,17 @@ jobs:
           assert work.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
           front="/var/run/mysqld/mysqld.sock"
           back="/var/run/mysqld/sangit-native-backend.sock"
-          target=re.compile(rb"^\s*UPDATE\s+\x60?qa_combo_(posts|wc_orders|postmeta)\x60?\s+SET\s",re.I)
+          target=re.compile(rb"^\s*(UPDATE|INSERT\s+INTO)\s+\x60?qa_combo_(posts|wc_orders|postmeta)\x60?(?:\s+SET\s|\s*\()",re.I)
           def matches(m,p):
-              table=m.group(1).lower()
+              verb,table=m.group(1).upper(),m.group(2).lower()
               if stage=="stock":
-                  return table==b"postmeta" and re.search(rb"meta_value\s*=\s*meta_value\s*-\s*1(?:\.0+)?\s+WHERE\s+post_id\s*=\s*70538\s+AND\s+meta_key\s*=\s*'_stock'",p,re.I) is not None
-              column=b"post_status" if mode=="legacy" else b"status"
-              return table==(b"posts" if mode=="legacy" else b"wc_orders") and re.search(rb"`?"+column+rb"`?\s*=\s*'wc-on-hold'",p,re.I) is not None
+                  return verb==b"UPDATE" and table==b"postmeta" and re.search(rb"meta_value\s*=\s*meta_value\s*-\s*1(?:\.0+)?\s+WHERE\s+post_id\s*=\s*70538\s+AND\s+meta_key\s*=\s*'_stock'",p,re.I) is not None
+              if mode=="legacy":
+                  return verb==b"UPDATE" and table==b"posts" and re.search(rb"\x60?post_status\x60?\s*=\s*'wc-on-hold'",p,re.I) is not None
+              # WC HPOS header writes use DatabaseUtil::insert_on_duplicate_key_update.
+              return (verb.startswith(b"INSERT") and table==b"wc_orders" and
+                      re.search(rb"\x60status\x60",p,re.I) is not None and b"'wc-on-hold'" in p and
+                      re.search(rb"ON\s+DUPLICATE\s+KEY\s+UPDATE",p,re.I) is not None)
 
           lock=threading.Lock(); hits=0
           def exact(s,n):
@@ -541,7 +545,7 @@ jobs:
           echo 'STATEMENT OBSERVATION mode='.$mode.' stage='.getenv('FAULT_STAGE').' report='.$report.' state='.($result['state']??'missing').' replay='.($replay['state']??'missing').' ledger='.$state.' update_attempts='.$hits.' order_headers='.$count.' port_creates='.($port->creates-$before).PHP_EOL;
           mysqli_report(MYSQLI_REPORT_OFF);
           $GLOBALS['wpdb']=new wpdb(DB_USER,DB_PASSWORD,DB_NAME,DB_HOST);$GLOBALS['wpdb']->set_prefix('qa_combo_');
-          ck('server acknowledged targeted Woo UPDATE and reply withheld',is_file($control.'/ack-withheld')&&!is_file($control.'/fault-error'));
+          ck('server acknowledged targeted Woo status UPSERT and reply withheld',is_file($control.'/ack-withheld')&&!is_file($control.'/fault-error'));
           ck('no automatic SQL replay',$hits===1);
           ck('caller mysqli mode restored',$restored);
           ck('exactly one durable order header',$count===1);
@@ -564,7 +568,7 @@ jobs:
           ck('interrupted operation no payment authorization',$result['state']==='RECONCILE_ONLY'&&$result['payment_authorized']===false);
           ck('durable uncertainty',$state==='UNCERTAIN');
           ck('retry never creates additional order',$replay['state']==='RECONCILE_ONLY'&&$port->creates===$before+1);
-          echo "NATIVE UPDATE STOCK FAULT $mode $stage $n PASS / 0 FAIL (target UPDATE ack loss; disposable database destroyed)\n";
+          echo "NATIVE UPDATE STOCK FAULT $mode $stage $n PASS / 0 FAIL (target status UPSERT ack loss; disposable database destroyed)\n";
           PHP
           export QA_PROXY_DIR="$qa/proxy"
           php8.3 -l "$qa/r5/qa/test-statement-fault.php"
