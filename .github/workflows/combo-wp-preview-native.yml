@@ -2,13 +2,13 @@ name: Combo Preview native WordPress WooCommerce isolated QA
 on:
   push:
     branches: [qa/combo-wp-preview-native-20261204]
-    paths: ['qa/combo-wp-preview/**', '.github/workflows/combo-wp-preview-native.yml']
+    paths: ['qa/combo-wp-preview/**', 'qa/combo-http/**', '.github/workflows/combo-wp-preview-native.yml']
 permissions:
   contents: read
 jobs:
   native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -91,3 +91,34 @@ jobs:
           php8.3 -l tests/native-endpoint.php
           php8.3 tests/native-endpoint.php | tee "$RUNNER_TEMP/endpoint-results.txt"
           grep -F 'NATIVE ENDPOINT 15 PASS / 0 FAIL' "$RUNNER_TEMP/endpoint-results.txt"
+          echo 'Real HTTP/browser QA on isolated local WP'
+          assets="$GITHUB_WORKSPACE/qa/combo-http"
+          base64 -d "$assets/assets.b64" > "$RUNNER_TEMP/combo-http-assets.tar.xz"
+          echo '003289c4d5f9eb755920d2cfd390da92d8b5274402a5b71705ca8dcd206a3d14  '"$RUNNER_TEMP/combo-http-assets.tar.xz" | sha256sum -c -
+          mu="$QA_WP_ROOT/wp-content/mu-plugins"
+          mkdir -p "$mu/combo-http"
+          cp quote.php preview.php wp-preview.php qa-endpoint.php pilot-policy.php "$mu/combo-http/"
+          tar -xJf "$RUNNER_TEMP/combo-http-assets.tar.xz" -C "$mu/combo-http"
+          cd "$mu/combo-http"
+          sha256sum -c <<'SHA'
+          2fab8303cf9bb68b3d7528b8242cf90bdeb25c27642d4a1ad4fcc5df0f137f4e  panel.php
+          81c88f02c2c5213e6b6f329477a20e99c64ef696abcc21c93388551058326f7f  panel.js
+          ad868cdfe38a34594232644a9fe597d732375e9aae9b0ad71315a169ef7c7c6e  preview.js
+          f0ac45bdb535ad8b7d43362e44ba8d291816bbd1eb854db6491d2951d714a0cc  panel.css
+          d2c857f61c2a50a0fe6cb60f73cd3237ae8fd5d248e2d0244593866216ab5bb2  qa-transport.js
+          SHA
+          cp "$assets/fixture.php" "$mu/combo-http-fixture.php"
+          php8.3 -l "$mu/combo-http-fixture.php"
+          sed -i "/require_once ABSPATH.'wp-settings.php';/i define('WP_ENVIRONMENT_TYPE','local');" "$QA_WP_ROOT/wp-config.php"
+          echo '127.0.0.1 combo-qa.invalid' | sudo tee -a /etc/hosts >/dev/null
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=80
+          export QA_CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          python3 -m venv "$qa/venv"
+          "$qa/venv/bin/pip" install --disable-pip-version-check playwright==1.56.0
+          php8.3 -S 127.0.0.1:80 -t "$QA_WP_ROOT" > "$qa/http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; rm -rf -- "$qa"' EXIT
+          for i in {1..20}; do if curl --noproxy '*' -fsS --max-time 3 http://combo-qa.invalid/wp-login.php >/dev/null; then break; fi; sleep 1; done
+          "$qa/venv/bin/python" "$assets/browser-http.py" | tee "$RUNNER_TEMP/http-results.txt"
+          grep -F 'HTTP BROWSER 38 PASS / 0 FAIL' "$RUNNER_TEMP/http-results.txt"
+          php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php"; if(count(wc_get_orders(["limit"=>1,"return"=>"ids","type"=>"shop_order"]))!==0 || wc_get_product(70538)->get_stock_quantity()!==5 || wc_get_product(70540)->get_stock_quantity()!==5) exit(1); echo "HTTP fixture stock unchanged, no orders created\n";'
