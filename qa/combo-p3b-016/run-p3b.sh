@@ -264,3 +264,17 @@ php8.3 -l "$qa/p4-apcu/lib/rate-limiter.php"
 php8.3 -l "$qa/p4-apcu/tests/native-apcu.php"
 php8.3 -d apc.enable_cli=1 "$qa/p4-apcu/tests/native-apcu.php" | tee "$qa/p4-apcu-results.txt"
 grep -Fx 'NATIVE CLI APCU 3 PASS / 0 FAIL (fork shared segment only; NOT hosting LSAPI proof)' "$qa/p4-apcu-results.txt"
+
+
+# Native Woo P4/P5 0.2.1 QA only. Reuse the already verified disposable WP fixture.
+p5="$qa/p4p5-native"
+mkdir "$p5"
+cat "$profile/p4p5/woo-01.b64" "$profile/p4p5/woo-02.b64" "$profile/p4p5/woo-03.b64" "$profile/p4p5/woo-04.b64" | base64 -d > "$qa/p4p5-native.tar.xz"
+echo "5a75db2fc314b8254265fdecf436bd91d745e97e301657ff8cad0efe7cf3e717  $qa/p4p5-native.tar.xz" | sha256sum -c -
+tar -xJf "$qa/p4p5-native.tar.xz" -C "$p5"
+mkdir -p "$p5/tests"
+cp "$qa/native-core/quote.php" "$p5/lib/quote.php"
+cp "$qa/p4-apcu/lib/rate-limiter.php" "$p5/lib/rate-limiter.php"
+cp "$qa/p4-apcu/tests/native-apcu.php" "$p5/tests/native-apcu.php"
+echo "eab0cebf4d057476da015b019f922d3102033e7ddca68429cf5e0b520658c40c  $p5/native/run-native.sh" | sha256sum -c -
+bash "$p5/native/run-native.sh"
