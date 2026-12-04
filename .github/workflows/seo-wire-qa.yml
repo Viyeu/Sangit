@@ -69,3 +69,10 @@ jobs:
           php -l test-p6g-end-to-end.php
           php test-p6g-end-to-end.php "$ROOT" "$LEDGER" "$ANCHOR"
           sha256sum p6g-checkpoint.php p6g-wire-admission.php test-p6g-end-to-end.php
+          H_LEDGER=$(mktemp -d /tmp/p6h-ledger-XXXXXXXX)
+          H_ANCHOR=$(mktemp -d /tmp/p6h-anchor-XXXXXXXX)
+          php -l p6h-boundary.php
+          php -l p6h-wire-admission.php
+          php -l test-p6h-boundary.php
+          php test-p6h-boundary.php "$ROOT" "$H_LEDGER" "$H_ANCHOR"
+          sha256sum p6h-boundary.php p6h-wire-admission.php test-p6h-boundary.php
