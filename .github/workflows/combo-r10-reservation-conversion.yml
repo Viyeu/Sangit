@@ -124,7 +124,8 @@ jobs:
               ck('initial exact active hold',count($rows)===1&&(float)$rows[0]['stock_quantity']===1.0&&(int)$rows[0]['active']===1&&stock($db,$pid)===1.0);
               if($profile==='gap'){
                   // Last precheck succeeds. Peer expires the hold only after this phase ends.
-                  wc_reserve_stock_for_order($o);$rows=hold($db,$id,$pid);
+                  // Explicitly extend duration so the native UPSERT changes expires; same-second no-op is a separate native failure boundary.
+                  (new Automattic\WooCommerce\Checkout\Helpers\ReserveStock())->reserve_stock_for_order($o,15);$rows=hold($db,$id,$pid);
                   ck('fresh revalidation succeeds before forced gap',count($rows)===1&&(int)$rows[0]['active']===1);
               }
               if($profile!=='normal'){$db->query("UPDATE qa_combo_wc_reserved_stock SET expires=DATE_SUB(NOW(),INTERVAL 1 MINUTE) WHERE order_id=$id AND product_id=$pid");ck('fixture hold expired',(int)hold($db,$id,$pid)[0]['active']===0);}
