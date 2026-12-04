@@ -1,0 +1,52 @@
+name: SEO P5 private canary HTTP isolation
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/seo-p4-evidence]
+    paths: [.github/workflows/seo-p5-storage-http-isolation.yml]
+permissions: {}
+jobs:
+  public-canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Fixed nonsecret canary public path probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import concurrent.futures, urllib.request, urllib.error, ssl, hashlib, json
+          hosts = ('sangit.vn','sangit.site','sangnetaz.com','staging.sangit.vn')
+          paths = ('/.sangit-seo-evidence/sangit-seo-canary-20261204.txt','/sangit-seo-canary-20261204.txt')
+          marker = b'SANGIT SEO PRIVATE STORAGE CANARY 2026-12-04 v1'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          def probe(url):
+              opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+              req = urllib.request.Request(url, headers={'User-Agent':'SangIT-Canary-Isolation-QA/1.0','Accept-Encoding':'identity'})
+              try:
+                  try:
+                      response = opener.open(req, timeout=10)
+                  except urllib.error.HTTPError as e:
+                      response = e
+                  with response as res:
+                      status = res.getcode()
+                      body = res.read(131073)
+                  marker_seen = marker in body
+                  exact_sha = hashlib.sha256(body).hexdigest() == '9600f1e9124015320e78cfe64af0b615b6a8425eeafff27316d5e0f9d6140840'
+                  result = 'EXPOSED' if marker_seen or exact_sha else ('DENIED_PATH' if status in (403,404) and len(body)<=131072 else 'INCONCLUSIVE')
+                  return dict(url=url,status=status,result=result,marker_seen=marker_seen)
+              except Exception as e:
+                  return dict(url=url,status=None,result='INCONCLUSIVE',error_type=type(e).__name__)
+          urls = [scheme+'://'+host+path for host in hosts for scheme in ('https','http') for path in paths]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              results = list(pool.map(probe, urls))
+          for row in results:
+              print(json.dumps(row,ensure_ascii=True))
+          counts = {s:sum(r['result']==s for r in results) for s in ('DENIED_PATH','INCONCLUSIVE','EXPOSED')}
+          print('P5 PUBLIC CANARY PROBE '+json.dumps(counts))
+          print('Finite URL probes only; not a proof of every vhost document root or alias.')
+          if counts['EXPOSED'] or counts['INCONCLUSIVE']:
+              raise SystemExit(1)
+          PY
