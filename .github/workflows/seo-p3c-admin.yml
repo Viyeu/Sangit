@@ -48,7 +48,8 @@ jobs:
           define('DB_CHARSET','utf8mb4');
           define('DB_COLLATE','');
           define('WP_HOME','https://sangit.vn');
-          define('WP_SITEURL','https://sangit.vn');
+          define('WP_SITEURL','http://127.0.0.1:8765');
+          define('FORCE_SSL_ADMIN',false);
           define('DISABLE_WP_CRON',true);
           define('WP_HTTP_BLOCK_EXTERNAL',true);
           define('WP_DEBUG',false);
@@ -87,9 +88,10 @@ jobs:
           node test-p3c-viewport.mjs "$RUNNER_TEMP/p3c-preview.html"
           php -S 127.0.0.1:8765 -t "$RUNNER_TEMP/wordpress" > "$RUNNER_TEMP/p3c-http.log" 2>&1 &
           SERVER_PID=$!
-          trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -f "$RUNNER_TEMP/p3c-fixture-cookies.json"' EXIT
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then tail -n 100 "$RUNNER_TEMP/p3c-http.log" | sed -E "s/(_wpnonce=)[^ &]+/\\1[REDACTED]/g"; fi; kill "$SERVER_PID" 2>/dev/null || true; rm -f "$RUNNER_TEMP/p3c-fixture-cookies.json"; exit "$rc"' EXIT
           for i in $(seq 1 20); do
             if curl --silent --output /dev/null --max-time 2 http://127.0.0.1:8765/wp-login.php; then break; fi
             sleep 1
           done
+          kill -0 "$SERVER_PID"
           node test-p3c-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
