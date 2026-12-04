@@ -33,7 +33,8 @@ try{
   const grids=p.locator('.p2-price-grid');
   ck(await grids.count()===2,width+' pricing grids');
   for(const grid of await grids.all()){
-   const rect=await grid.evaluate(e=>({cols:getComputedStyle(e).gridTemplateColumns.split(' ').length,overflow:e.scrollWidth>e.clientWidth+1}));
+   const rect=await grid.evaluate(e=>({cols:getComputedStyle(e).gridTemplateColumns.split(' ').length,overflow:e.scrollWidth>e.clientWidth+1,viewport:innerWidth,gridWidth:e.clientWidth,gridScroll:e.scrollWidth,tracks:getComputedStyle(e).gridTemplateColumns,children:[...e.querySelectorAll('div,label,input,select')].map(x=>({tag:x.tagName,id:x.id,width:x.getBoundingClientRect().width,client:x.clientWidth,scroll:x.scrollWidth,minWidth:getComputedStyle(x).minWidth,marginInline:getComputedStyle(x).marginInline,boxSizing:getComputedStyle(x).boxSizing}))}));
+   console.log('P3D grid geometry '+width+' '+JSON.stringify(rect));
    ck(rect.cols===(width<783?1:2)&&!rect.overflow,width+' responsive pricing grid');
   }
   const nonce=await card.locator('input[name=_wpnonce]').inputValue();
@@ -48,7 +49,7 @@ try{
   ck(await panel.getByRole('listitem').count()===12,width+' POST real preview');
   ck(await panel.getByRole('heading',{name:'Kết quả 12 bài mẫu'}).count()===1,width+' distinct result heading');
   ck(await panel.locator('.p3d-metric').count()===2,width+' summary metrics');
-  ck(await panel.locator('[data-action=NO_OP]').count()===12&&await panel.getByText('Chưa thực hiện',{exact:true}).count()===12,width+' localized NO_OP');
+  ck(await panel.locator('[data-action=NO_OP]').count()===12&&await panel.locator('.p3d-state').filter({hasText:/^Chưa thực hiện$/}).count()===12,width+' localized NO_OP');
   ck(!(await panel.innerText()).includes('NO_OP'),width+' no technical action text');
   ck(await panel.locator('form,button,input,textarea,select').count()===0&&await p.locator('input[name=action][value=aiseos_p2_enable]').count()===0,width+' no write controls in result');
   ck(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+1),width+' result no horizontal overflow');
