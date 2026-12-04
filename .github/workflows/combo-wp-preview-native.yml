@@ -1,0 +1,79 @@
+name: Combo Preview native WordPress WooCommerce isolated QA
+on:
+  push:
+    branches: [qa/combo-wp-preview-native-20261204]
+    paths: ['qa/combo-wp-preview/**', '.github/workflows/combo-wp-preview-native.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact candidate and isolated native QA
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || exit 77
+          cd qa/combo-wp-preview
+          base64 -d payload.b64 > candidate.tar.xz
+          echo '95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  candidate.tar.xz' | sha256sum -c -
+          mkdir candidate
+          tar -xJf candidate.tar.xz -C candidate
+          cd candidate
+          sha256sum -c SHA256SUMS
+          echo '8bb0ade29526b51fdee32fcd2a4d3f16ada9728e6be2244b231e2f78dcf76522  quote.php' | sha256sum -c -
+          echo '88e3cda17943a7fde83ad101b1bbea8790f6baba3a024c2d6284249481493f37  preview.php' | sha256sum -c -
+          echo 'a1c8fc2fa261ae030e36b66bb8ca27987222ebd42637a2aae3baa39c0d3b37eb  wp-preview.php' | sha256sum -c -
+          php8.3 -v
+          php8.3 -r 'if(PHP_MAJOR_VERSION!==8||PHP_MINOR_VERSION!==3||!extension_loaded("mysqli")) exit(77);'
+          find . -name '*.php' -print0 | xargs -0 -n1 php8.3 -l
+          qa="$(mktemp -d "$RUNNER_TEMP/combo-wp.XXXXXX")"
+          trap 'rm -rf -- "$qa"' EXIT
+          curl -fsSL --retry 2 --max-time 90 https://wordpress.org/latest.tar.gz -o "$qa/wp.tar.gz"
+          curl -fsSL --retry 2 --max-time 90 https://downloads.wordpress.org/plugin/woocommerce.11.3.1.zip -o "$qa/woo.zip"
+          sha256sum "$qa/wp.tar.gz" "$qa/woo.zip"
+          tar -xzf "$qa/wp.tar.gz" -C "$qa"
+          unzip -q "$qa/woo.zip" -d "$qa/wordpress/wp-content/plugins"
+          sudo systemctl start mysql.service
+          socket=/var/run/mysqld/mysqld.sock
+          [[ -S "$socket" ]] || exit 77
+          if sudo mysql --protocol=socket --socket="$socket" -e 'SELECT 1' >/dev/null 2>&1; then
+            sudo mysql --protocol=socket --socket="$socket" <<'SQL'
+          CREATE DATABASE sangit_combo_qa;
+          CREATE USER 'sangit_combo_qa'@'localhost' IDENTIFIED BY 'disposable-combo-qa-only';
+          GRANT ALL PRIVILEGES ON sangit_combo_qa.* TO 'sangit_combo_qa'@'localhost';
+          SQL
+          else
+            MYSQL_PWD=root mysql -uroot --protocol=socket --socket="$socket" <<'SQL'
+          CREATE DATABASE sangit_combo_qa;
+          CREATE USER 'sangit_combo_qa'@'localhost' IDENTIFIED BY 'disposable-combo-qa-only';
+          GRANT ALL PRIVILEGES ON sangit_combo_qa.* TO 'sangit_combo_qa'@'localhost';
+          SQL
+          fi
+          cat > "$qa/wordpress/wp-config.php" <<'PHP'
+          <?php
+          define('DB_NAME','sangit_combo_qa');
+          define('DB_USER','sangit_combo_qa');
+          define('DB_PASSWORD','disposable-combo-qa-only');
+          define('DB_HOST','localhost:/var/run/mysqld/mysqld.sock');
+          define('DB_CHARSET','utf8mb4');
+          define('DB_COLLATE','');
+          define('WP_HOME','http://combo-qa.invalid');
+          define('WP_SITEURL','http://combo-qa.invalid');
+          define('WP_HTTP_BLOCK_EXTERNAL',true);
+          define('DISABLE_WP_CRON',true);
+          define('AUTOMATIC_UPDATER_DISABLED',true);
+          define('WP_DEBUG',false);
+          $table_prefix='qa_combo_';
+          if (!defined('ABSPATH')) define('ABSPATH',__DIR__.'/');
+          require_once ABSPATH.'wp-settings.php';
+          PHP
+          export QA_WP_ROOT="$qa/wordpress"
+          php8.3 native.php
+          php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php"; if (!class_exists("WC_Install")) exit(77); WC_Install::install();'
+          php8.3 native.php | tee "$RUNNER_TEMP/combo-native.txt"
+          grep -F 'NATIVE WP+WC 14 PASS / 0 FAIL' "$RUNNER_TEMP/combo-native.txt"
