@@ -1,0 +1,43 @@
+<?php
+// Runs only in the disposable fixture guarded by test-native.php.
+require __DIR__.'/test-p3c-native.php';
+require __DIR__.'/admin-preview-integration.php';
+$base=$n;
+$action=AISEOS_SEO_P3C_Admin_Preview::ACTION;
+wp_set_current_user(1);
+$valid=wp_create_nonce($action);
+$bad=wp_create_nonce('qa-other-action');
+$body=['action'=>$action,'_wpnonce'=>$valid];
+$captured=[];
+add_filter('query',$guard,PHP_INT_MAX);
+function qa_admin_submit($body,$method='POST'){return AISEOS_SEO_P3C_Admin_Preview::submit($method,$body);}
+$card=AISEOS_SEO_P3C_Admin_Preview::card();
+$dom=new DOMDocument();
+$dom->loadHTML('<?xml encoding="UTF-8"><html><body>'.$card.'</body></html>',LIBXML_NOERROR|LIBXML_NOWARNING);
+$x=new DOMXPath($dom);
+ck($x->query('//form')->length===1,'admin card single form');
+$form=$x->query('//form')->item(0);
+ck($form->getAttribute('method')==='post'&&$form->getAttribute('action')===admin_url('admin.php?page=aiseos-seo-studio'),'same page POST');
+ck($x->query('//form//input')->length===2&&$x->query('//input[@name="action"]')->item(0)->getAttribute('value')===$action&&wp_verify_nonce($x->query('//input[@name="_wpnonce"]')->item(0)->getAttribute('value'),$action)===1,'exact fields real nonce');
+ck($x->query('//form//button[@type="submit"]')->length===1&&count($captured)===0,'GET no observation');
+ck(qa_admin_submit($body,'GET')['http']===405,'GET submit denied');
+wp_set_current_user(0);
+ck(AISEOS_SEO_P3C_Admin_Preview::card()===''&&qa_admin_submit($body)['http']===403,'anonymous denied');
+wp_set_current_user($subscriber);
+ck(AISEOS_SEO_P3C_Admin_Preview::card()===''&&qa_admin_submit($body)['http']===403,'subscriber denied');
+wp_set_current_user(1);
+ck(qa_admin_submit(['action'=>$action,'_wpnonce'=>$bad])['http']===403,'wrong action nonce denied');
+ck(qa_admin_submit(['action'=>['bad'],'_wpnonce'=>$valid])['http']===400,'array action denied');
+ck(qa_admin_submit(['action'=>$action,'_wpnonce'=>[$valid]])['http']===400,'array nonce denied');
+ck(qa_admin_submit($body+['_wp_http_referer'=>'/'])['http']===400,'extra fields denied');
+ck(count($captured)===0,'no observation before auth');
+$r=qa_admin_submit($body);
+ck($r['http']===200&&substr_count($r['html'],'<li>')===12,'native admin preview 12/12');
+ck(count($captured)===10,'native bounded observation');
+ck(strpos($r['html'],'<form')===false&&strpos($r['html'],'<button')===false&&strpos($r['html'],'QA-REDACT-ME')===false,'result read only and redacted');
+add_filter('post_link',$badRoute,10,2);
+ck(qa_admin_submit($body)['http']===409,'route drift denied');
+remove_filter('post_link',$badRoute,10);
+ck($writes===0&&$net===0&&$mail===0,'zero candidate SQL writes HTTP mail');
+remove_filter('query',$guard,PHP_INT_MAX);
+echo 'P3C ADMIN ADAPTER QA '.($n-$base).'/'.($n-$base)."\n";
