@@ -32,7 +32,7 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962
         with:
           php-version: ${{ matrix.php }}
-          extensions: dom, mbstring, mysqli
+          extensions: dom, mbstring, mysqli, sodium, sqlite3, posix
           coverage: none
       - name: Install disposable WordPress fixture
         run: |
@@ -101,6 +101,13 @@ jobs:
           php -l p5h-studio-candidate.php
           php -l test-p5h-studio.php
           php test-p5h-studio.php "$RUNNER_TEMP/wordpress" "$RUNNER_TEMP/p3c-preview.html" "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          P6E_ROOT=$(mktemp -d /tmp/p6e-ledger-XXXXXXXX)
+          printf '%s\n' "$P6E_ROOT" > "$RUNNER_TEMP/p6e-root"
+          php -l p6e-admin.php
+          php -l p6e-studio-candidate.php
+          php -l test-p6e-native.php
+          php test-p6e-native.php "$RUNNER_TEMP/wordpress" "$P6E_ROOT"
+          sha256sum p6e-admin.php p6e-studio-candidate.php test-p6e-native.php
           sha256sum p5h-storage-admin.php p5h-studio-candidate.php test-p5h-studio.php
           sha256sum p4i-admin-preview.php p4i-studio-candidate.php test-p4i-studio.php test-p4i-admin-http.mjs
           sha256sum admin-preview-integration.php test-p3c-admin-adapter.php
@@ -228,3 +235,28 @@ jobs:
           node test-p5f-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json" matched-synthetic
           sha256sum test-p5f-admin-http.mjs
           sha256sum test-p5e-admin-http.mjs
+          kill "$SERVER_PID"
+          wait "$SERVER_PID" 2>/dev/null || true
+          P6E_ROOT=$(cat "$RUNNER_TEMP/p6e-root")
+          P6E_BEFORE=$(sha256sum "$P6E_ROOT/replay.sqlite" | cut -d' ' -f1)
+          cp p6e-studio-candidate.php "$PKG/class-p2-studio.php"
+          cp p6e-store.php "$PKG/class-p6e-store.php"
+          cp p6e-admin.php "$PKG/class-p6e-admin.php"
+          cat > "$RUNNER_TEMP/wordpress/wp-content/mu-plugins/p6e-qa-config.php" <<PHP
+          <?php
+          if(!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')exit;
+          define('AISEOS_P6_SYNTHETIC_QA',true);
+          define('AISEOS_P6E_STORAGE_QA',true);
+          define('AISEOS_P6E_QA_ROOT','$P6E_ROOT');
+          PHP
+          php -d opcache.enable_cli=0 -S 127.0.0.1:8765 -t "$RUNNER_TEMP/wordpress" > "$RUNNER_TEMP/p3c-http.log" 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 20); do
+            if curl --silent --output /dev/null --max-time 2 http://127.0.0.1:8765/wp-login.php; then break; fi
+            sleep 1
+          done
+          kill -0 "$SERVER_PID"
+          node test-p6e-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          test "$(sha256sum "$P6E_ROOT/replay.sqlite" | cut -d' ' -f1)" = "$P6E_BEFORE"
+          echo 'P6E BROWSER STORE SHA UNCHANGED'
+          sha256sum test-p6e-admin-http.mjs
