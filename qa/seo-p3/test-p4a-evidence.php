@@ -19,6 +19,7 @@ ck($r['execution_allowed']===false&&$r['decision']==='NO_OP','never execute');
 $bad=$a;$bad['observed_at']=$now-901;ck(review($bad,$inventory)['reason']==='article_binding','stale article');
 $bad=$a;$bad['id']=1;ck(review($bad,$inventory)['reason']==='article_binding','foreign article ID');
 $bad=$a;$bad['url']='https://other.example/a.html';ck(review($bad,$inventory)['reason']==='article_binding','foreign host');
+$bad=$a;$bad['url']='https://sangit.vn/other.html';ck(review($bad,$inventory)['reason']==='article_binding','same-host wrong pilot route');
 $bad=$inventory;array_pop($bad['page_ids']);ck(review($a,$bad)['reason']==='inventory_invalid','missing page');
 $r=review($a,$inventory,$claim);ck($r['status']==='review'&&$r['claims']['count']===count($claim['claims']),'archive selected claims counted');
 ck($r['facts_verified']===false&&$r['claims']['partial_or_unresolved']>0,'selected claims not factual clearance');
