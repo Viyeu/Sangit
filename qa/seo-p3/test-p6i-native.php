@@ -1,0 +1,38 @@
+<?php
+require $argv[1].'/wp-load.php';
+if(PHP_SAPI!=='cli'||!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')throw new RuntimeException('fixture only');
+require __DIR__.'/p6i-http-observer-admin.php';
+$n=0;function ck6i($ok,$name){global $n;if(!$ok)throw new RuntimeException($name);$n++;echo "PASS $name\n";}
+$old=file_get_contents(__DIR__.'/p5h-studio-candidate.php');$new=file_get_contents(__DIR__.'/p6i-studio-candidate.php');
+ck6i(hash('sha256',$old)==='f9730418d88865df0d6b53310858f3daf35c4bc14dc8791af9beb742b12043d9','exact deployed baseline');
+$load="        require_once __DIR__.'/class-p6i-http-observer-admin.php';\n";
+$dispatch="            if ((\$_POST['action'] ?? null) === AISEOS_SEO_P6I_HTTP_Observer_Admin::ACTION) {\n                AISEOS_SEO_P6I_HTTP_Observer_Admin::result_page(\$_SERVER['REQUEST_METHOD'] ?? '', \$_POST);\n                return;\n            }\n";
+$card="        echo AISEOS_SEO_P6I_HTTP_Observer_Admin::card();\n";
+foreach([$load,$dispatch,$card] as $part)ck6i(substr_count($new,$part)===1,'exact insertion');
+ck6i(str_replace([$load,$dispatch,$card],'',$new)===$old,'reverse diff exact');
+wp_set_current_user(1);$action=AISEOS_SEO_P6I_HTTP_Observer_Admin::ACTION;$body=['action'=>$action,'_wpnonce'=>wp_create_nonce($action)];
+$wrong=wp_create_nonce('aiseos_storage_canary_preview');
+ck6i(strpos(AISEOS_SEO_P6I_HTTP_Observer_Admin::card(),'Kiểm tra HTTP observer')!==false,'admin card');
+ck6i(AISEOS_SEO_P6I_HTTP_Observer_Admin::submit('GET',$body)['http']===405,'GET denied');
+ck6i(AISEOS_SEO_P6I_HTTP_Observer_Admin::submit('POST',$body+['hook'=>'anything'])['http']===400,'client hook denied');
+ck6i(AISEOS_SEO_P6I_HTTP_Observer_Admin::submit('POST',['action'=>$action,'_wpnonce'=>[$body['_wpnonce']]])['http']===400,'array nonce denied');
+ck6i(AISEOS_SEO_P6I_HTTP_Observer_Admin::submit('POST',['action'=>$action,'_wpnonce'=>$wrong])['http']===403,'other nonce denied');
+wp_set_current_user(0);ck6i(AISEOS_SEO_P6I_HTTP_Observer_Admin::card()===''&&AISEOS_SEO_P6I_HTTP_Observer_Admin::submit('POST',$body)['http']===403,'anonymous denied');
+$users=get_users(['role'=>'subscriber','number'=>1,'fields'=>'ID']);ck6i(count($users)===1,'subscriber fixture exists');
+wp_set_current_user((int)$users[0]);ck6i(AISEOS_SEO_P6I_HTTP_Observer_Admin::card()===''&&AISEOS_SEO_P6I_HTTP_Observer_Admin::submit('POST',$body)['http']===403,'subscriber denied');
+wp_set_current_user(1);
+$writes=0;$net=0;$mail=0;$invoked=0;$marker='QA-CAPTURED-SECRET-DO-NOT-RETURN';
+add_filter('query',static function($sql)use(&$writes){if(!preg_match('/^\s*(SELECT|SHOW|DESCRIBE|EXPLAIN)\b/i',$sql)){$writes++;throw new RuntimeException('QA write');}return $sql;},PHP_INT_MAX);
+add_filter('pre_http_request',static function()use(&$net){$net++;return new WP_Error('qa_offline');});
+add_filter('pre_wp_mail',static function()use(&$mail){$mail++;return false;});
+for($i=0;$i<21;$i++)add_action('http_api_debug',static function()use(&$invoked,$marker){$invoked++;},10);
+add_filter('http_request_args','strval',0);
+$r=AISEOS_SEO_P6I_HTTP_Observer_Admin::submit('POST',$body);$h=$r['html'];
+ck6i($r['http']===200&&strpos($h,'Đã đọc metadata HTTP observer.')!==false,'metadata report');
+ck6i(strpos($h,'http_api_debug')!==false&&strpos($h,'Callback đã quan sát: 20 (giới hạn 20)')!==false,'callback cap');
+ck6i(strpos($h,'internal · 0 · priority 0')!==false,'priority zero internal');
+ck6i(strpos($h,'<h2>all</h2>')!==false&&strpos($h,'<h2>pre_http_request</h2>')!==false,'fixed hook inventory');
+ck6i(strpos($h,$marker)===false&&strpos($h,ABSPATH)===false&&strpos($h,'<form')===false,'no captured variables or absolute path or controls');
+ck6i(strpos($h,'GSC vẫn BLOCKED')!==false,'never grants release');
+ck6i($writes===0&&$net===0&&$mail===0&&$invoked===0,'zero writes requests mail callback invocation');
+echo "P6I HTTP OBSERVER NATIVE QA $n/$n\n";
