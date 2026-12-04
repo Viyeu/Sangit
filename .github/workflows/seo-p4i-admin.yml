@@ -93,7 +93,15 @@ jobs:
           php -l p4i-admin-preview.php
           php -l p4i-studio-candidate.php
           php -l test-p4i-studio.php
-          php test-p4i-studio.php "$RUNNER_TEMP/wordpress" "$RUNNER_TEMP/p3c-preview.html" "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          sha256sum -c <<'EOF'
+          90315435f9f7e0edad28897c14c9204950c91a91b305774e9d53c9ac3e4f51bf  p5g-storage-probe.php
+          f4835ac745a3a5f886a7d0e64c608b15c40f11a881b95304cb6c74e140b9ae22  p4i-studio-candidate.php
+          EOF
+          php -l p5h-storage-admin.php
+          php -l p5h-studio-candidate.php
+          php -l test-p5h-studio.php
+          php test-p5h-studio.php "$RUNNER_TEMP/wordpress" "$RUNNER_TEMP/p3c-preview.html" "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          sha256sum p5h-storage-admin.php p5h-studio-candidate.php test-p5h-studio.php
           sha256sum p4i-admin-preview.php p4i-studio-candidate.php test-p4i-studio.php test-p4i-admin-http.mjs
           sha256sum admin-preview-integration.php test-p3c-admin-adapter.php
           sha256sum test-p3c-native.php test-p3c-viewport.mjs
