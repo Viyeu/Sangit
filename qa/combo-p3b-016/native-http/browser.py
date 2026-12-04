@@ -35,12 +35,17 @@ with sync_playwright() as p:
   pg=c.new_page()
   if user:
    pg.goto(BASE+'/wp-login.php')
-   pg.locator('#user_login').fill(user);pg.locator('#user_pass').fill(pw);pg.locator('#wp-submit').click()
-   pg.wait_for_load_state()
+   pg.locator('#user_login').fill(user);pg.locator('#user_pass').fill(pw)
+   # Require the login POST response and completed authenticated redirect before any goto.
+   with pg.expect_response(lambda r:r.request.method=='POST' and urlsplit(r.url).path=='/wp-login.php',timeout=20000) as logged:
+    pg.locator('#wp-submit').click()
+   assert logged.value.status in (302,303),'fixture login not accepted'
+   pg.wait_for_url(lambda u:u.startswith(BASE+'/wp-admin/'),wait_until='domcontentloaded',timeout=20000)
+   assert any(x['name'].startswith('wordpress_logged_in_') for x in c.cookies(BASE)),'fixture login cookie absent'
   return c,pg
  admin,pg=session('qa_admin','qa-disposable-password')
  page=pg.goto(PAGE)
- ck('admin page HTTP200',page.status==200)
+ ck('admin page HTTP200',page.status==200 and pg.url==PAGE)
  ck('native page no-store','no-store' in page.headers.get('cache-control',''))
  guest,gp=session()
  ck('anonymous AJAX route absent',post(guest,wire('bad')).status==400)

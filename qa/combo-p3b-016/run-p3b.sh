@@ -156,7 +156,7 @@ echo 'P3B.2 UI LIFECYCLE FIXTURE PASS / NO DEPLOY'
 native="$profile/native-http"
 [[ $(git hash-object "$native/compile.py") == ee3121fdd57c93e7f957656c70eaae4e3d75eb22 ]]
 [[ $(git hash-object "$native/fixture.php") == ca9217e5210cb97dcc3c541a1bed78509b130b4b ]]
-[[ $(git hash-object "$native/browser.py") == 25bf37f72c3f99d99474b91f230415819fbbb2cf ]]
+[[ $(git hash-object "$native/browser.py") == b2930d25aa2ba64769617639837564a6d038358f ]]
 python3 -m py_compile "$native/compile.py" "$native/browser.py"
 php8.3 -l "$native/fixture.php"
 mkdir "$qa/native-core"
