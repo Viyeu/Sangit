@@ -316,16 +316,42 @@ jobs:
           ck('real disconnect returns reconcile only',$result['state']==='RECONCILE_ONLY'&&$result['payment_authorized']===false&&$port->creates===$before+1);
           ck('disconnect durable uncertain ledger',$ledger->lookup($intent)['state']==='UNCERTAIN');
           ck('disconnect replay no extra create',$coordinator->submit($raw,$stored,$snap,$now)['state']==='RECONCILE_ONLY'&&$port->creates===$before+1);
-          // Reconnect WP only for isolated inspection and cleanup, never to retry creation.
-          ck('fixture cleanup connection restored',$GLOBALS['wpdb']->check_connection(false));
-          if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
-          $o=wc_get_order($savedId);
-          ck('durable partial Woo order exists',$o instanceof WC_Order&&$o->get_meta('_sangit_combo_qa_operation',true)===$op);
-          $clean($savedId);
-          if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
-          ck('disconnect fixture cleanup stock intact',count(wc_get_orders(['limit'=>1,'return'=>'ids']))===0&&wc_get_product(70538)->get_stock_quantity()===5);
+          // A dead wpdb handle must not be reused. A separate guarded process reads and cleans the fixture.
+          $cleanup=__DIR__.'/cleanup-disconnected.php';
+          $proc=proc_open([PHP_BINARY,$cleanup,(string)$savedId,$op],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
+          if(!is_resource($proc))throw new RuntimeException('cleanup_worker');
+          fclose($pipes[0]);
+          $out=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);$code=proc_close($proc);
+          ck('fixture cleanup connection restored',$code===0&&$err===''&&str_contains($out,'FRESH CONNECTION PASS'));
+          ck('durable partial Woo order exists',str_contains($out,'DURABLE ORDER PASS'));
+          ck('disconnect fixture cleanup stock intact',str_contains($out,'CLEANUP STOCK PASS'));
           echo "NATIVE BUSINESS FAULT $mode $n PASS / 0 FAIL (real connection kill after save, not statement ack loss)\n";
+          // Only disposable CLI; avoid shutdown handlers using the killed connection.
+          // Fresh native wpdb instance for normal shutdown, no creation retry.
+          $GLOBALS['wpdb']=new wpdb(DB_USER,DB_PASSWORD,DB_NAME,DB_HOST);
+          $GLOBALS['wpdb']->set_prefix('qa_combo_');
           PHP
+          cat > "$qa/r4/qa/cleanup-disconnected.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          if(PHP_SAPI!=='cli'||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-wp-preview-native-20261204')exit(77);
+          $root=realpath((string)getenv('QA_WP_ROOT'));$tmp=realpath((string)getenv('RUNNER_TEMP'));
+          if(!$root||!$tmp||!str_starts_with($root,$tmp.'/'))exit(77);
+          require $root.'/wp-load.php';require __DIR__.'/../lib/checkout-flow.php';require __DIR__.'/woo-port.php';
+          \SangIT\Combo\P4P5\NativeQA\Scope::check();
+          $id=(int)($argv[1]??0);$op=$argv[2]??'';
+          if($id<1||!preg_match('/\A[a-f0-9]{64}\z/D',$op)||!(int)$GLOBALS['wpdb']->get_var('SELECT CONNECTION_ID()'))exit(77);
+          echo "FRESH CONNECTION PASS\n";
+          $o=wc_get_order($id);
+          if(!$o instanceof WC_Order||$o->get_created_via()!=='sangit-combo-native-qa'||$o->get_meta('_sangit_combo_qa_operation',true)!==$op)exit(1);
+          echo "DURABLE ORDER PASS\n";
+          if(!$o->has_status('cancelled'))$o->update_status('cancelled','Synthetic fixture cleanup');
+          $o->delete(true);
+          if(function_exists('wp_cache_flush_runtime'))wp_cache_flush_runtime();
+          if(count(wc_get_orders(['limit'=>1,'return'=>'ids']))!==0||wc_get_product(70538)->get_stock_quantity()!==5)exit(1);
+          echo "CLEANUP STOCK PASS\n";
+          PHP
+          php8.3 -l "$qa/r4/qa/cleanup-disconnected.php"
           php8.3 -l "$qa/r4/qa/test-business-fault.php"
           for mode in legacy hpos; do
             QA_ORDER_MODE="$mode" php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php";if(DB_NAME!=="sangit_combo_qa"||WP_HOME!=="http://combo-qa.invalid"||wp_get_environment_type()!=="local"||count(wc_get_orders(["limit"=>1,"return"=>"ids"]))!==0)exit(77);update_option("woocommerce_custom_orders_table_data_sync_enabled","no");update_option("woocommerce_custom_orders_table_enabled",getenv("QA_ORDER_MODE")==="hpos"?"yes":"no");'
