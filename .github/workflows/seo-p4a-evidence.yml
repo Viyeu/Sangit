@@ -132,6 +132,11 @@ jobs:
           php -l test-p10a-feedback.php
           php test-p10a-feedback.php
           sha256sum p9a-rehearsal.php test-p9a-rehearsal.php p10a-feedback.php test-p10a-feedback.php
+          php -l release-gate-qa.php
+          php -l test-release-gate-qa.php
+          RC_ROOT=$(mktemp -d /tmp/p6e-ledger-XXXXXXXX)
+          php test-release-gate-qa.php "$RC_ROOT"
+          sha256sum release-gate-qa.php test-release-gate-qa.php
           php -l p5e-claim-review.php
           php -l test-p5e-claim-review.php
           P5E_DIR=$(mktemp -d /tmp/p5e-XXXXXXXX)
