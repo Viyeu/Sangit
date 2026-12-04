@@ -574,5 +574,5 @@ jobs:
           php8.3 -l "$qa/r5/qa/test-statement-fault.php"
           python3 -m py_compile "$qa/insert-proxy.py"
           php8.3 "$qa/r5/qa/test-statement-fault.php" "$FAULT_MODE" | tee "$qa/statement-results.txt"
-          grep -Fx "NATIVE UPDATE STOCK FAULT $FAULT_MODE $FAULT_STAGE 13 PASS / 0 FAIL (target UPDATE ack loss; disposable database destroyed)" "$qa/statement-results.txt"
+          grep -Fx "NATIVE UPDATE STOCK FAULT $FAULT_MODE $FAULT_STAGE 13 PASS / 0 FAIL (target status UPSERT ack loss; disposable database destroyed)" "$qa/statement-results.txt"
           echo 'UPDATE STOCK FAULT SCOPED PASS / NO DEPLOY'
