@@ -115,6 +115,13 @@ jobs:
           php -l p8c-studio-candidate.php
           php -l test-p8c-native.php
           php test-p8c-native.php "$RUNNER_TEMP/wordpress"
+          php -l p10b-admin.php
+          php -l p10b-studio-candidate.php
+          php -l test-p10b-native.php
+          php test-p10b-native.php "$RUNNER_TEMP/wordpress"
+          php -l test-p9b-native.php
+          php test-p9b-native.php "$RUNNER_TEMP/wordpress"
+          sha256sum p10b-admin.php p10b-studio-candidate.php test-p10b-native.php test-p9b-native.php
           sha256sum p8c-admin.php p8c-studio-candidate.php test-p8c-native.php
           sha256sum p7c-admin.php p7c-studio-candidate.php test-p7c-native.php
           sha256sum p6e-admin.php p6e-studio-candidate.php test-p6e-native.php
@@ -312,3 +319,24 @@ jobs:
           node test-p8d-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
           test "$(sha256sum "$P6E_ROOT/replay.sqlite" | cut -d' ' -f1)" = "$P6E_BEFORE"
           sha256sum test-p8d-admin-http.mjs
+          kill "$SERVER_PID"
+          wait "$SERVER_PID" 2>/dev/null || true
+          cp p10b-studio-candidate.php "$PKG/class-p2-studio.php"
+          for src in p10a-feedback.php p10b-admin.php; do
+            cp "$src" "$PKG/class-$src"
+          done
+          cat > "$RUNNER_TEMP/wordpress/wp-content/mu-plugins/p10-qa-config.php" <<'PHP'
+          <?php
+          if(!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')exit;
+          define('AISEOS_P10_SYNTHETIC_QA',true);
+          PHP
+          php -d opcache.enable_cli=0 -S 127.0.0.1:8765 -t "$RUNNER_TEMP/wordpress" > "$RUNNER_TEMP/p3c-http.log" 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 20); do
+            if curl --silent --output /dev/null --max-time 2 http://127.0.0.1:8765/wp-login.php; then break; fi
+            sleep 1
+          done
+          kill -0 "$SERVER_PID"
+          node test-p10c-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          test "$(sha256sum "$P6E_ROOT/replay.sqlite" | cut -d' ' -f1)" = "$P6E_BEFORE"
+          sha256sum test-p10c-admin-http.mjs
