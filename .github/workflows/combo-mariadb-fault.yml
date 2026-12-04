@@ -1,0 +1,221 @@
+name: SangIT Combo MariaDB commit acknowledgement fault QA
+on:
+  push:
+    branches: ['qa/combo-mariadb-20261204']
+    paths: ['.github/workflows/combo-mariadb-fault.yml']
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      mariadb:
+        image: mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-fixture-only
+          MARIADB_ROOT_HOST: '%'
+          MARIADB_DATABASE: combo_qa
+        ports:
+          - 33306:3306
+        options: --health-cmd="mariadb-admin ping --silent" --health-interval=5s --health-timeout=3s --health-retries=20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact prior ledger candidate, isolated SQL only
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_REF:-} == refs/heads/qa/combo-mariadb-20261204 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y php8.3-cli php8.3-mysql
+          qa=$(mktemp -d "$RUNNER_TEMP/combo-maria.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          mkdir "$qa/p5" "$qa/core"
+          cat qa/combo-p3b-016/p4p5/woo-{01,02,03,04}.b64 | base64 -d > "$qa/p5.tar.xz"
+          echo "5a75db2fc314b8254265fdecf436bd91d745e97e301657ff8cad0efe7cf3e717  $qa/p5.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/p5.tar.xz" -C "$qa/p5"
+          base64 -d qa/combo-wp-preview/payload.b64 > "$qa/core.tar.xz"
+          echo "95acbd8488809c287d75b699323959046283cfef1d552d54a804b822e7dc2de5  $qa/core.tar.xz" | sha256sum -c -
+          tar -xJf "$qa/core.tar.xz" -C "$qa/core"
+          cp "$qa/core/quote.php" "$qa/p5/lib/quote.php"
+          echo "8bb0ade29526b51fdee32fcd2a4d3f16ada9728e6be2244b231e2f78dcf76522  $qa/p5/lib/quote.php" | sha256sum -c -
+          echo "3cf64e812fa6be85b19d7e1b9a92f7bc5be7b7b109a6209100fe6f513d04be7b  $qa/p5/lib/order-intent.php" | sha256sum -c -
+          echo "06aedcb2ca62bb2c1c5e5ac35a40eb5fea2067a0fcfc66cf900c821bb76bb7d8  $qa/p5/lib/reservation.php" | sha256sum -c -
+          # Extract only the exact prior reviewed transformation from the pinned commit.
+          [[ $(git hash-object qa/combo-p3b-016/run-p3b.sh) == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]]
+          cp qa/combo-p3b-016/run-p3b.sh "$qa/prior.sh"
+          python3 - "$qa" <<'PY'
+          from pathlib import Path
+          import sys, hashlib
+          q=Path(sys.argv[1]); script=(q/'prior.sh').read_text()
+          marker="p=root/'lib/mysql-options.php'"
+          start=script.index(marker)
+          end=script.index("p=root/'native/woo-test.php'",start)
+          fragment=script[start:end]
+          # This fragment is from the already-reviewed private QA branch, not production.
+          exec(fragment,{"root":q/'p5',"sha256":hashlib.sha256})
+          PY
+          echo "5ae30431becf0aff667b0dee207b9b0014fa9da1aedd2ee4e9b8dffd4e5345e2  $qa/p5/lib/mysql-options.php" | sha256sum -c -
+          php8.3 -l "$qa/p5/lib/mysql-options.php"
+          cat > "$qa/test.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          use SangIT\Combo\P1DC\{MySqlOptions,Reservation};
+          if(PHP_SAPI!=='cli'||defined('ABSPATH')||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-mariadb-20261204')exit(77);
+          require __DIR__.'/p5/lib/mysql-options.php';
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          function conn():mysqli {
+              $d=new mysqli('127.0.0.1','root','synthetic-fixture-only','combo_qa',33306);
+              if(!str_starts_with($d->server_info,'10.6.28-MariaDB')||$d->query('SELECT DATABASE()')->fetch_row()[0]!=='combo_qa')throw new RuntimeException('fixture_identity');
+              return $d;
+          }
+          $pass=0;
+          function ck(string $name,bool $ok):void {global $pass;if(!$ok)throw new RuntimeException($name);echo "PASS $name\n";++$pass;}
+          function denied(callable $f,string $reason):bool{try{$f();return false;}catch(RuntimeException $e){return $e->getMessage()===$reason;}}
+          $db=conn();$peer=conn();echo 'DB engine '.$db->server_info.PHP_EOL;
+          ck('empty isolated database',(int)$db->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")->fetch_row()[0]===0);
+          $db->query("CREATE TABLE qa_options (option_name varchar(191) NOT NULL PRIMARY KEY, option_value longtext NOT NULL, autoload varchar(20) NOT NULL) ENGINE=InnoDB");
+          $rows=new MySqlOptions($db,'qa_options',false,true);$other=new MySqlOptions($peer,'qa_options',false,true);
+          ck('original MariaDB variable supported',(int)$db->query('SELECT @@in_transaction')->fetch_row()[0]===0);
+          $db->begin_transaction();try {
+            ck('empty caller transaction rejected',denied(fn()=>$rows->atomic(fn()=>true),'existing_tx'));
+            ck('empty caller transaction preserved',(int)$db->query('SELECT @@in_transaction')->fetch_row()[0]===1);
+            $db->query("INSERT INTO qa_options VALUES ('synthetic_probe','fixture','no')");
+            ck('written caller transaction rejected',denied(fn()=>$rows->atomic(fn()=>true),'existing_tx'));
+            ck('caller write not committed',(int)$peer->query("SELECT COUNT(*) FROM qa_options")->fetch_row()[0]===0);
+            ck('caller write not rolled back',(int)$db->query("SELECT COUNT(*) FROM qa_options")->fetch_row()[0]===1);
+          }finally{$db->rollback();}
+          ck('caller rollback clean',(int)$peer->query('SELECT COUNT(*) FROM qa_options')->fetch_row()[0]===0);
+          $db->autocommit(false);try{ck('autocommit off denied',denied(fn()=>$rows->atomic(fn()=>true),'existing_tx'));}finally{$db->autocommit(true);}
+          ck('restored transaction gate',$rows->atomic(fn()=>true)===true);
+          $owner=hash('sha256','synthetic-owner');$binding=hash('sha256','synthetic-binding');
+          $intent=['owner'=>$owner,'request_id'=>str_repeat('a',32),'token_hash'=>hash('sha256','synthetic-token'),'binding'=>$binding,'snapshot'=>['owner'=>$owner,'binding'=>$binding],'mode'=>'OFFLINE_PLAN_ONLY','payment_authorized'=>false];
+          $ledger=new Reservation($rows);$reader=new Reservation($other);
+          $res=$ledger->reserve($intent);ck('durable reservation',$res['decision']==='RESERVED_NEW');
+          ck('independent connection sees reserved',$reader->lookup($intent)['state']==='RESERVED');
+          ck('duplicate denied',$reader->reserve($intent)['decision']==='RECONCILE_ONLY');
+          ck('token conflict denied',denied(fn()=>$reader->reserve(array_replace($intent,['request_id'=>str_repeat('b',32)])),'conflict'));
+          $db->begin_transaction();try {
+            $db->query("SELECT option_name FROM qa_options FOR UPDATE");
+            $peer->query('SET SESSION innodb_lock_wait_timeout=1');
+            $timeout=false;try{$reader->lookup($intent);}catch(mysqli_sql_exception $e){$timeout=$e->getCode()===1205;}
+            ck('lock timeout fail closed',$timeout);
+            ck('lock timeout rollback restored',(int)$peer->query('SELECT @@in_transaction')->fetch_row()[0]===0);
+          }finally{$db->rollback();}
+          ck('reservation still durable after timeout',$reader->lookup($intent)['state']==='RESERVED');
+          ck('uncertain outcome no retry',$ledger->outcome($intent,$res['claim'],'exception_or_timeout',0,fn()=>false)['state']==='UNCERTAIN');
+          ck('uncertain independent replay denied',$reader->reserve($intent)['decision']==='RECONCILE_ONLY');
+          ck('exact two ledger rows',(int)$peer->query('SELECT COUNT(*) FROM qa_options')->fetch_row()[0]===2);
+          echo "NATIVE MARIADB LEDGER $pass PASS / 0 FAIL (synthetic SQL only; no WordPress/WooCommerce/orders)\n";
+          PHP
+          php8.3 "$qa/test.php"
+          # Real protocol fault: only on disposable loopback service, no external targets.
+          cat > "$qa/fault-proxy.py" <<'PY'
+          import os, select, socket, sys
+          from pathlib import Path
+          assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
+          assert os.getenv("GITHUB_REF")=="refs/heads/qa/combo-mariadb-20261204"
+          mode, marker = sys.argv[1:]
+          assert mode in ("before","after")
+          def read_exact(s,n):
+              out=b""
+              while len(out)<n:
+                  buf=s.recv(n-len(out))
+                  if not buf: raise EOFError("early EOF")
+                  out+=buf
+              return out
+          def packet(s):
+              h=read_exact(s,4)
+              n=int.from_bytes(h[:3],"little")
+              assert n<=1048576
+              return h,read_exact(s,n)
+          with socket.socket() as listener:
+              listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+              listener.bind(("127.0.0.1",33307));listener.listen(1);listener.settimeout(15)
+              Path(marker).touch()
+              c,_=listener.accept()
+              with c, socket.create_connection(("127.0.0.1",33306),timeout=10) as d:
+                  c.settimeout(10);d.settimeout(10)
+                  for _ in range(256):
+                      ready,_,_=select.select([c,d],[],[],10)
+                      if not ready: raise TimeoutError("protocol idle")
+                      for source in ready:
+                          h,p=packet(source)
+                          if source is c and h[3]==0 and p[:1]==b"\x03" and p[1:].strip().upper()==b"COMMIT":
+                              if mode=="after":
+                                  d.sendall(h+p)
+                                  rh,rp=packet(d)
+                                  assert rh[3]==1 and rp[:1]==b"\x00", "server COMMIT not acknowledged"
+                                  print("PROXY server COMMIT OK, client reply withheld",flush=True)
+                              else:
+                                  print("PROXY COMMIT not forwarded",flush=True)
+                              c.shutdown(socket.SHUT_RDWR)
+                              sys.exit(0)
+                          (d if source is c else c).sendall(h+p)
+                  raise RuntimeError("COMMIT not found")
+          PY
+          cat > "$qa/fault.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          use SangIT\Combo\P1DC\{MySqlOptions,Reservation};
+          if(PHP_SAPI!=='cli'||defined('ABSPATH')||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-mariadb-20261204')exit(77);
+          require __DIR__.'/p5/lib/mysql-options.php';
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          function conn(int $port):mysqli {
+              if(!in_array($port,[33306,33307],true))exit(77);
+              $d=mysqli_init();$d->options(MYSQLI_OPT_CONNECT_TIMEOUT,5);$d->real_connect('127.0.0.1','root','synthetic-fixture-only','combo_qa',$port);
+              if(!str_starts_with($d->server_info,'10.6.28-MariaDB')||$d->query('SELECT DATABASE()')->fetch_row()[0]!=='combo_qa')exit(77);
+              return $d;
+          }
+          $n=0;
+          function ck(string $s,bool $v):void{global $n;if(!$v)throw new RuntimeException($s);++$n;echo "PASS $s\n";}
+          $case=$argv[1]??'';
+          if(!in_array($case,['reserve_before','reserve_after','complete_after'],true))exit(77);
+          $direct=conn(33306);
+          $direct->query("CREATE TABLE IF NOT EXISTS qa_fault_options (option_name varchar(191) NOT NULL PRIMARY KEY, option_value longtext NOT NULL, autoload varchar(20) NOT NULL) ENGINE=InnoDB");
+          $reader=new Reservation(new MySqlOptions($direct,'qa_fault_options',false,true));
+          $owner=hash('sha256','synthetic-owner-'.$case);$binding=hash('sha256','synthetic-binding-'.$case);
+          $intent=['owner'=>$owner,'request_id'=>substr(hash('sha256',$case),0,32),'token_hash'=>hash('sha256','synthetic-token-'.$case),'binding'=>$binding,'snapshot'=>['owner'=>$owner,'binding'=>$binding],'mode'=>'OFFLINE_PLAN_ONLY','payment_authorized'=>false];
+          ck('fresh identity',$reader->lookup($intent)['decision']==='NOT_FOUND');
+          $claim=null;
+          if($case==='complete_after'){$r=$reader->reserve($intent);ck('initial reservation committed',$r['decision']==='RESERVED_NEW');$claim=$r['claim'];}
+          $fault=conn(33307);$ledger=new Reservation(new MySqlOptions($fault,'qa_fault_options',false,true));
+          $unknown=false;$code=0;
+          try{if($case==='complete_after')$ledger->outcome($intent,$claim,'verified_order_saved',777,static fn()=>true);else $ledger->reserve($intent);}
+          catch(RuntimeException $e){$unknown=$e->getMessage()==='commit_unknown';$code=$e->getPrevious()?->getCode()??0;}
+          ck('commit outcome unknown',$unknown);ck('real connection error',in_array($code,[2006,2013,2055],true));
+          unset($ledger,$fault);
+          $known=$reader->lookup($intent);
+          if($case==='reserve_before'){
+              ck('not forwarded no durable reservation',$known['decision']==='NOT_FOUND');
+              // No retry: absence is diagnostic evidence, not proof that a business retry is authorized.
+          }elseif($case==='reserve_after'){
+              ck('ack lost reservation durable',$known['state']==='RESERVED');
+              ck('duplicate denied',$reader->reserve($intent)['decision']==='RECONCILE_ONLY');
+          }else{
+              ck('ack lost completion durable',$known['decision']==='REPLAY_EXISTING'&&$known['order_id']===777);
+              ck('completed replay same ID',$reader->reserve($intent)['order_id']===777);
+          }
+          echo "FAULT $case $n PASS / 0 FAIL\n";
+          PHP
+          php8.3 -l "$qa/fault.php"
+          python3 -m py_compile "$qa/fault-proxy.py"
+          for scenario in reserve_before reserve_after complete_after; do
+            mode=after
+            [[ $scenario != reserve_before ]] || mode=before
+            marker="$qa/ready-$scenario"
+            timeout 30s python3 "$qa/fault-proxy.py" "$mode" "$marker" > "$qa/proxy-$scenario.txt" 2>&1 &
+            proxy=$!
+            for i in {1..100}; do [[ ! -f "$marker" ]] || break; sleep 0.05; done
+            [[ -f "$marker" ]] || exit 1
+            if ! php8.3 "$qa/fault.php" "$scenario" | tee "$qa/fault-$scenario.txt"; then cat "$qa/proxy-$scenario.txt"; kill "$proxy" 2>/dev/null || true; exit 1; fi
+            wait "$proxy"
+            cat "$qa/proxy-$scenario.txt"
+            if [[ $mode == before ]]; then grep -Fx 'PROXY COMMIT not forwarded' "$qa/proxy-$scenario.txt"; else grep -Fx 'PROXY server COMMIT OK, client reply withheld' "$qa/proxy-$scenario.txt"; fi
+          done
+          grep -Fx 'FAULT reserve_before 4 PASS / 0 FAIL' "$qa/fault-reserve_before.txt"
+          grep -Fx 'FAULT reserve_after 5 PASS / 0 FAIL' "$qa/fault-reserve_after.txt"
+          grep -Fx 'FAULT complete_after 6 PASS / 0 FAIL' "$qa/fault-complete_after.txt"
+          echo 'NATIVE COMMIT PROTOCOL FAULT 15 PASS / 0 FAIL (ledger only, no Woo order or payment)'
