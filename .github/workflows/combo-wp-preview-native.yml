@@ -17,6 +17,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'echo "QA failed at line $LINENO: $BASH_COMMAND"' ERR
           [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || exit 77
           cd qa/combo-wp-preview
           base64 -d payload.b64 > candidate.tar.xz
@@ -73,7 +74,9 @@ jobs:
           require_once ABSPATH.'wp-settings.php';
           PHP
           export QA_WP_ROOT="$qa/wordpress"
-          php8.3 native.php
+          echo 'Bootstrap isolated WordPress installation'
+          php8.3 -r 'define("WP_INSTALLING",true); require getenv("QA_WP_ROOT")."/wp-load.php"; if(DB_NAME!=="sangit_combo_qa") exit(77); add_filter("pre_wp_mail","__return_true"); require_once ABSPATH."wp-admin/includes/upgrade.php"; wp_install("Combo isolated QA","qa_admin","qa@example.invalid",false,"","qa-disposable-password"); wp_installing(false); update_option("woocommerce_currency","VND"); update_option("woocommerce_calc_taxes","no"); update_option("woocommerce_manage_stock","yes"); update_option("active_plugins",["woocommerce/woocommerce.php"]); echo "WordPress ".get_bloginfo("version")." installed\\n";'
+          echo 'Install WooCommerce isolated tables'
           php8.3 -r 'require getenv("QA_WP_ROOT")."/wp-load.php"; if (!class_exists("WC_Install")) exit(77); WC_Install::install();'
           php8.3 native.php | tee "$RUNNER_TEMP/combo-native.txt"
           grep -F 'NATIVE WP+WC 14 PASS / 0 FAIL' "$RUNNER_TEMP/combo-native.txt"
