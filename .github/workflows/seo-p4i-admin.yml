@@ -122,6 +122,47 @@ jobs:
           kill -0 "$SERVER_PID"
           node test-p3d-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
           node test-p4i-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json"
+          node test-p5h-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json" blocked
+          kill "$SERVER_PID"
+          wait "$SERVER_PID" 2>/dev/null || true
+          P5H_PKG="$RUNNER_TEMP/wordpress/wp-content/mu-plugins/p3c-fixture"
+          P5H_PRIVATE=$(mktemp -d "$RUNNER_TEMP/p5h-canary-XXXXXXXX")
+          printf '%s\n' 'SANGIT SEO PRIVATE STORAGE CANARY 2026-12-04 v1' 'SYNTHETIC TEST ONLY - NO SECRETS OR SEO DATA' > "$P5H_PRIVATE/sangit-seo-canary-20261204.txt"
+          chmod 0600 "$P5H_PRIVATE/sangit-seo-canary-20261204.txt"
+          printf '%s  %s\n' '9600f1e9124015320e78cfe64af0b615b6a8425eeafff27316d5e0f9d6140840' "$P5H_PRIVATE/sangit-seo-canary-20261204.txt" | sha256sum -c
+          python3 - "$P5H_PKG" "$P5H_PRIVATE" "$RUNNER_TEMP/wordpress" <<'PY'
+          import pathlib, sys, hashlib, os
+          src=pathlib.Path('p5g-storage-probe.php').read_bytes()
+          assert hashlib.sha256(src).hexdigest()=='90315435f9f7e0edad28897c14c9204950c91a91b305774e9d53c9ac3e4f51bf'
+          root,web=(str(pathlib.Path(p).resolve()).encode() for p in sys.argv[2:])
+          assert b"'" not in root+web and b"\\" not in root+web
+          uid=str(os.getuid()).encode()
+          pairs=[(b'/home/smbhcom/.sangit-seo-evidence',root),(b'/home/smbhcom/chonet.vn',web),(b'self::WEB,1771)',b'self::WEB,'+uid+b')')]
+          variant=src
+          for old,new in pairs:
+              assert variant.count(old)==1
+              variant=variant.replace(old,new)
+          guard=b"if(!defined('P3_SYNTHETIC_QA')||P3_SYNTHETIC_QA!==true||DB_NAME!=='p3qa'||DB_HOST!=='127.0.0.1:3306')exit;\n"
+          anchor=b"defined('ABSPATH') || exit;\n"
+          assert variant.count(anchor)==1
+          variant=variant.replace(anchor,anchor+guard)
+          back=variant.replace(guard,b'')
+          for old,new in reversed(pairs):
+              assert back.count(new)==1
+              back=back.replace(new,old)
+          assert back==src
+          (pathlib.Path(sys.argv[1])/'class-p5g-storage-probe.php').write_bytes(variant)
+          PY
+          php -d opcache.enable_cli=0 -S 127.0.0.1:8765 -t "$RUNNER_TEMP/wordpress" > "$RUNNER_TEMP/p3c-http.log" 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 20); do
+            if curl --silent --output /dev/null --max-time 2 http://127.0.0.1:8765/wp-login.php; then break; fi
+            sleep 1
+          done
+          kill -0 "$SERVER_PID"
+          node test-p5h-admin-http.mjs "$RUNNER_TEMP/p3c-fixture-cookies.json" observed
+          sha256sum test-p5h-admin-http.mjs
+          cp p5g-storage-probe.php "$P5H_PKG/class-p5g-storage-probe.php"
           # Switch only disposable QA server files after baseline regression.
           kill "$SERVER_PID"
           wait "$SERVER_PID" 2>/dev/null || true
