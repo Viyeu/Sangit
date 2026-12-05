@@ -105,7 +105,7 @@ jobs:
           require $root.'/wp-load.php';
           global $wpdb;
           if(DB_NAME!=='sangit_combo_qa'||WP_HOME!=='http://combo-qa.invalid'||wp_get_environment_type()!=='local'||WC_VERSION!=='11.3.1'||!WP_HTTP_BLOCK_EXTERNAL||!DISABLE_WP_CRON||$wpdb->prefix!=='qa_combo_'||!$wpdb->dbh instanceof mysqli||!str_starts_with($wpdb->dbh->server_info,'10.6.28-MariaDB'))exit(77);
-          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          // Keep native WordPress driver mode during fixture schema/bootstrap; strict mode only on the independent transaction connection operation.
           $mode=$argv[1]??'';$profile=$argv[2]??'';$phase=$argv[3]??'';
           if(!in_array($mode,['legacy','hpos'],true)||!in_array($profile,['normal','rollback','stale','expired','foreign-before','ack','foreign-after'],true)||!in_array($phase,['init','seed','order','execute','outside','read'],true))exit(77);
           $n=0;function ck(string $s,bool $ok):void{global $n;if(!$ok)throw new RuntimeException($s);++$n;echo "PASS $s\n";}
@@ -119,6 +119,7 @@ jobs:
               // Research tables exist only in the disposable database, not an integration or migration.
               $db->query("CREATE TABLE qa_combo_research_fence (order_id BIGINT UNSIGNED PRIMARY KEY, generation BIGINT UNSIGNED NOT NULL, state VARCHAR(16) NOT NULL) ENGINE=InnoDB");
               $db->query("CREATE TABLE qa_combo_research_journal (order_id BIGINT UNSIGNED PRIMARY KEY, generation BIGINT UNSIGNED NOT NULL, proof CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL) ENGINE=InnoDB");
+              mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
               $tables=$db->query("SELECT table_name,engine FROM information_schema.tables WHERE table_schema='sangit_combo_qa' AND table_name IN ('qa_combo_postmeta','qa_combo_wc_reserved_stock','qa_combo_research_fence','qa_combo_research_journal')")->fetch_all(MYSQLI_ASSOC);
               ck('four transactional tables',count($tables)===4&&count(array_filter($tables,fn($r)=>$r['engine']==='InnoDB'))===4);
               exit;
@@ -160,6 +161,7 @@ jobs:
               exit;
           }
           if($phase==='execute'){
+              mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
               $before=snapshot($db,$oid,$ids);
               ck('fixture has two exact holds and ready fence',$before['hold']===[[1,1],[1,1]]&&$before['fence']['state']==='READY'&&$before['journal']===[]);
               if($profile==='expired')$db->query("UPDATE qa_combo_wc_reserved_stock SET expires=DATE_SUB(NOW(),INTERVAL 1 MINUTE) WHERE order_id=$oid AND product_id=".$ids[1]);
@@ -206,6 +208,7 @@ jobs:
               file_put_contents("$dir/result",$result);echo "ATOMIC EXEC $mode $profile $n PASS / 0 FAIL\n";exit;
           }
           // Read-only independent snapshot of exact rows, no automatic promotion/compensation.
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
           $db->query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
           $s=snapshot($db,$oid,$ids);$db->commit();
           $done=in_array($profile,['normal','ack','foreign-after'],true);
