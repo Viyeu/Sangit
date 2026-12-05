@@ -1,0 +1,232 @@
+name: SangIT R11 atomic stock consumption research QA
+on:
+  push:
+    branches: ['qa/combo-wp-preview-native-20261204']
+    paths: ['.github/workflows/combo-r11-atomic-consumption.yml']
+permissions:
+  contents: read
+jobs:
+  atomic-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: MariaDB exact fixture replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP ]] || exit 77
+          repo=$PWD
+          profile="$repo/qa/combo-p3b-016"
+          [[ $(git hash-object "$profile/run-p3b.sh") == a642d54943ab08839c7c4ecc7f0f52cf321e4c95 ]] || exit 77
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends php8.3-cli php8.3-mysql php8.3-apcu
+          qa=$(mktemp -d "$RUNNER_TEMP/combo-maria-wc.XXXXXX")
+          trap 'rm -rf -- "$qa"' EXIT
+          # Fresh MariaDB container only; exact socket expected by the already-tested fixture.
+          [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux && ${GITHUB_REF:-} == refs/heads/qa/combo-wp-preview-native-20261204 ]] || exit 77
+          sudo systemctl stop mysql.service
+          [[ ! -S /var/run/mysqld/mysqld.sock ]] || exit 77
+          sudo install -d -m 0777 /var/run/mysqld
+          image='mariadb:10.6.28@sha256:75079c0fb96894284d00d035bc4bef94234814f6f6c28b79877bc69d3285d760'
+          container=sangit-combo-maria-qa
+          ! docker inspect "$container" >/dev/null 2>&1 || exit 77
+          docker run -d --name "$container" --network none -e MARIADB_ROOT_PASSWORD=synthetic-fixture-only -v /var/run/mysqld:/var/run/mysqld "$image"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$qa"' EXIT
+          socket=/var/run/mysqld/mysqld.sock
+          db=(docker exec -i -e MYSQL_PWD=synthetic-fixture-only "$container" mariadb -uroot --protocol=socket --socket="$socket")
+          ready=0
+          for i in {1..60}; do
+            if docker exec "$container" sh -c '[ "$(cat /proc/1/comm)" = mariadbd ]' >/dev/null 2>&1 && [[ -S $socket ]] && "${db[@]}" -Nse "SELECT VERSION()" 2>/dev/null | grep -q '^10\.6\.28-MariaDB'; then ready=1; break; fi
+            sleep 1
+          done
+          [[ $ready == 1 ]] || { docker logs "$container"; exit 1; }
+          "${db[@]}" -Nse "SELECT VERSION()"
+          [[ $("${db[@]}" -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='sangit_combo_qa'") == 0 ]] || exit 77
+          "${db[@]}" <<'SQL'
+          CREATE DATABASE sangit_combo_qa;
+          CREATE USER 'sangit_combo_qa'@'localhost' IDENTIFIED BY 'disposable-combo-qa-only';
+          GRANT ALL PRIVILEGES ON sangit_combo_qa.* TO 'sangit_combo_qa'@'localhost';
+          SQL
+          # Synthetic tables only, not WooCommerce inventory. All effects vanish with the disposable DB.
+          export QA_ATOMIC_DIR="$qa"
+          cat > "$qa/atomic.php" <<'PHP'
+          <?php
+          declare(strict_types=1);
+          if(PHP_SAPI!=='cli'||defined('ABSPATH')||getenv('GITHUB_ACTIONS')!=='true'||getenv('RUNNER_ENVIRONMENT')!=='github-hosted'||getenv('GITHUB_REF')!=='refs/heads/qa/combo-wp-preview-native-20261204')exit(77);
+          $root=realpath((string)getenv('QA_ATOMIC_DIR'));$tmp=realpath((string)getenv('RUNNER_TEMP'));
+          if(!$root||!$tmp||!str_starts_with($root,$tmp.'/')||realpath(__DIR__)!==$root)exit(77);
+          mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
+          function db(bool $fault=false):mysqli{
+              global $root;
+              $d=new mysqli('localhost','sangit_combo_qa','disposable-combo-qa-only','sangit_combo_qa',0,$fault?$root.'/proxy.sock':'/var/run/mysqld/mysqld.sock');
+              if(!str_starts_with($d->server_info,'10.6.28-MariaDB')||$d->query('SELECT DATABASE()')->fetch_row()[0]!=='sangit_combo_qa')exit(77);
+              return $d;
+          }
+          function rows(mysqli $d,string $sql,string $types='',array $args=[]):array{
+              $q=$d->prepare($sql);
+              try{if($types!=='')$q->bind_param($types,...$args);$q->execute();return $q->get_result()->fetch_all(MYSQLI_ASSOC);}finally{$q->close();}
+          }
+          function writeRow(mysqli $d,string $sql,string $types,array $args):int{
+              $q=$d->prepare($sql);
+              try{$q->bind_param($types,...$args);$q->execute();return $q->affected_rows;}finally{$q->close();}
+          }
+          function identity(int $op):string{return hash('sha256','synthetic-owner-'.$op);}
+          function binding(array $lines):string{ksort($lines,SORT_NUMERIC);return hash('sha256',json_encode($lines,JSON_THROW_ON_ERROR));}
+          function consume(mysqli $d,int $op,string $owner,int $fence,array $want,bool $inject=false):string{
+              if($op<1||$op>100||$fence<1||count($want)<1||count($want)>4)throw new InvalidArgumentException('input');
+              foreach($want as $sku=>$qty)if(!is_int($sku)||$sku<1||$sku>100||!is_int($qty)||$qty<1||$qty>100)throw new InvalidArgumentException('line');
+              ksort($want,SORT_NUMERIC);
+              $tx=$d->query('SELECT @@session.autocommit,@@in_transaction')->fetch_row();
+              if((int)$tx[0]!==1||(int)$tx[1]!==0)return 'CALLER_TX_DENIED';
+              $committing=false;
+              $d->begin_transaction();
+              try{
+                  $r=rows($d,'SELECT owner,fence,binding,state,expires>NOW(6) AS active FROM r11_claim WHERE op=? FOR UPDATE','i',[$op]);
+                  if(count($r)!==1||!hash_equals($r[0]['owner'],$owner)||(int)$r[0]['fence']!==$fence||!hash_equals($r[0]['binding'],binding($want))){$d->rollback();return 'FENCE_DENIED';}
+                  if($r[0]['state']==='CONSUMED'){$d->rollback();return 'REPLAY_READ_ONLY';}
+                  if($r[0]['state']!=='HELD'||(int)$r[0]['active']!==1){$d->rollback();return 'EXPIRED_OR_STATE_DENIED';}
+                  $lines=rows($d,'SELECT sku,qty,state FROM r11_hold WHERE op=? ORDER BY sku FOR UPDATE','i',[$op]);
+                  if(count($lines)!==count($want))throw new RuntimeException('line_count');
+                  $i=0;
+                  // Serialize actual stock rows in ascending SKU order across all participating consumers.
+                  foreach($lines as $line){
+                      $sku=(int)$line['sku'];$qty=(int)$line['qty'];
+                      if(($want[$sku]??0)!==$qty||$line['state']!=='HELD')throw new RuntimeException('hold_identity');
+                      $stock=rows($d,'SELECT qty FROM r11_stock WHERE sku=? FOR UPDATE','i',[$sku]);
+                      if(count($stock)!==1||(int)$stock[0]['qty']<$qty){$d->rollback();return 'STOCK_DENIED';}
+                      if(writeRow($d,'UPDATE r11_stock SET qty=qty-?,version=version+1 WHERE sku=? AND qty>=?','iii',[$qty,$sku,$qty])!==1)throw new RuntimeException('stock_cas');
+                      if(writeRow($d,"UPDATE r11_hold SET state='CONSUMED' WHERE op=? AND sku=? AND state='HELD'",'ii',[$op,$sku])!==1)throw new RuntimeException('hold_cas');
+                      if(++$i===1&&$inject)throw new RuntimeException('fixture_mid_write');
+                  }
+                  // Check ownership/expiry again at the terminal write; any loss rolls back all SKU effects.
+                  if(writeRow($d,"UPDATE r11_claim SET state='CONSUMED' WHERE op=? AND owner=? AND fence=? AND state='HELD' AND expires>NOW(6)",'isi',[$op,$owner,$fence])!==1){$d->rollback();return 'EXPIRED_OR_STATE_DENIED';}
+                  $committing=true;
+                  $d->commit();
+                  return 'CONSUMED_SCOPED';
+              }catch(Throwable $e){
+                  if($committing)return 'COMMIT_UNKNOWN'; // no retry or automatic compensation
+                  try{$d->rollback();}catch(Throwable $ignored){return 'ROLLBACK_UNKNOWN';}
+                  if($e->getMessage()==='fixture_mid_write')return 'ROLLED_BACK';
+                  throw $e;
+              }
+          }
+          function snapshot(int $op):array{
+              $d=db();$d->begin_transaction(MYSQLI_TRANS_START_READ_ONLY|MYSQLI_TRANS_START_WITH_CONSISTENT_SNAPSHOT);
+              try{
+                  $c=rows($d,'SELECT state,fence FROM r11_claim WHERE op=?','i',[$op]);
+                  $l=rows($d,'SELECT h.sku,h.qty AS held_qty,h.state,s.qty,s.version FROM r11_hold h JOIN r11_stock s ON s.sku=h.sku WHERE h.op=? ORDER BY h.sku','i',[$op]);
+                  return ['claim'=>$c,'lines'=>$l];
+              }finally{$d->rollback();$d->close();}
+          }
+          function seed(mysqli $d,int $op,array $want,int $fence=1,bool $expired=false):void{
+              writeRow($d,"INSERT INTO r11_claim(op,owner,fence,binding,state,expires) VALUES(?,?,?,?,'HELD',NOW(6)+INTERVAL ? SECOND)",'isisi',[$op,identity($op),$fence,binding($want),$expired?-1:600]);
+              foreach($want as $sku=>$qty)writeRow($d,"INSERT INTO r11_hold VALUES(?,?,?,'HELD')",'iii',[$op,$sku,$qty]);
+          }
+          function ck(string $label,bool $ok):void{global $n;if(!$ok)throw new RuntimeException($label);++$n;echo "PASS $label\n";}
+          $case=$argv[1]??'';$n=0;
+          if($case==='worker'){
+              $op=(int)($argv[2]??0);if(!in_array($op,[7,8],true))exit(77);
+              $d=db();echo consume($d,$op,identity($op),1,[8=>1]);exit;
+          }
+          $d=db();
+          if($case==='normal'){
+              ck('fresh disposable schema',(int)$d->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")->fetch_row()[0]===0);
+              $d->query("CREATE TABLE r11_stock(sku INT PRIMARY KEY,qty INT NOT NULL CHECK(qty>=0),version INT NOT NULL DEFAULT 0) ENGINE=InnoDB");
+              $d->query("CREATE TABLE r11_claim(op INT PRIMARY KEY,owner CHAR(64) NOT NULL,fence INT NOT NULL,binding CHAR(64) NOT NULL,state ENUM('HELD','CONSUMED') NOT NULL,expires DATETIME(6) NOT NULL) ENGINE=InnoDB");
+              $d->query("CREATE TABLE r11_hold(op INT NOT NULL,sku INT NOT NULL,qty INT NOT NULL CHECK(qty>0),state ENUM('HELD','CONSUMED') NOT NULL,PRIMARY KEY(op,sku),FOREIGN KEY(op) REFERENCES r11_claim(op),FOREIGN KEY(sku) REFERENCES r11_stock(sku)) ENGINE=InnoDB");
+              $d->query('INSERT INTO r11_stock(sku,qty) VALUES(1,5),(2,5),(3,5),(4,0),(5,5),(6,5),(7,5),(8,1),(9,5),(10,5),(11,5),(12,5)');
+              seed($d,1,[1=>2,2=>3],2);seed($d,2,[3=>1,4=>1]);seed($d,3,[5=>1,6=>1]);seed($d,4,[7=>1],1,true);seed($d,7,[8=>1]);seed($d,8,[8=>1]);seed($d,9,[9=>1,10=>2]);seed($d,10,[11=>1,12=>2]);
+              $before=snapshot(1);
+              ck('stale fence denied',consume($d,1,identity(1),1,[1=>2,2=>3])==='FENCE_DENIED');
+              ck('foreign owner denied',consume($d,1,identity(2),2,[1=>2,2=>3])==='FENCE_DENIED');
+              ck('changed line binding denied',consume($d,1,identity(1),2,[1=>2,2=>1])==='FENCE_DENIED');
+              ck('denials do not mutate',snapshot(1)===$before);
+              ck('exact multi-SKU consumption',consume($d,1,identity(1),2,[2=>3,1=>2])==='CONSUMED_SCOPED');
+              $done=snapshot(1);ck('independent durable stock and claim',array_map(fn($l)=>(int)$l['qty'],$done['lines'])===[3,2]&&$done['claim'][0]['state']==='CONSUMED'&&array_column($done['lines'],'state')===['CONSUMED','CONSUMED']&&array_map(fn($l)=>(int)$l['version'],$done['lines'])===[1,1]);
+              ck('exact replay read only',consume($d,1,identity(1),2,[1=>2,2=>3])==='REPLAY_READ_ONLY'&&snapshot(1)===$done);
+              ck('completed stale fence still denied',consume($d,1,identity(1),1,[1=>2,2=>3])==='FENCE_DENIED');
+              $before=snapshot(2);ck('second SKU unavailable',consume($d,2,identity(2),1,[3=>1,4=>1])==='STOCK_DENIED');
+              ck('first SKU write rolled back with second',snapshot(2)===$before);
+              $before=snapshot(3);ck('fault after first SKU rollback',consume($d,3,identity(3),1,[5=>1,6=>1],true)==='ROLLED_BACK');
+              ck('all rows unchanged after injected failure',snapshot(3)===$before);
+              $before=snapshot(4);ck('expired claim denied',consume($d,4,identity(4),1,[7=>1])==='EXPIRED_OR_STATE_DENIED'&&snapshot(4)===$before);
+              $d->begin_transaction();ck('caller transaction denied',consume($d,3,identity(3),1,[5=>1,6=>1])==='CALLER_TX_DENIED');ck('caller transaction preserved',(int)$d->query('SELECT @@in_transaction')->fetch_row()[0]===1);$d->rollback();
+              // Two distinct fixture claims contend for one physical unit: one must remain HELD.
+              $workers=[];foreach([7,8] as $id){$p=proc_open([PHP_BINARY,__FILE__,'worker',(string)$id],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);if(!is_resource($p))throw new RuntimeException('worker');fclose($pipes[0]);$workers[]=[$p,$pipes];}
+              $out=[];foreach($workers as [$p,$pipes]){stream_set_timeout($pipes[1],15);$out[]=stream_get_contents($pipes[1]);$err=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);if(proc_close($p)!==0)throw new RuntimeException($err);}
+              sort($out);ck('one contender consumes and one denied',$out===['CONSUMED_SCOPED','STOCK_DENIED']);
+              $x=snapshot(7);$y=snapshot(8);$states=[$x['claim'][0]['state'],$y['claim'][0]['state']];sort($states);
+              ck('independent durable contention result',$states===['CONSUMED','HELD']&&(int)$x['lines'][0]['qty']===0&&(int)$x['lines'][0]['version']===1);
+              echo "ATOMIC SYNTHETIC STOCK $n PASS / 0 FAIL\n";
+          }elseif(in_array($case,['before','after'],true)){
+              $op=$case==='before'?9:10;$want=$case==='before'?[9=>1,10=>2]:[11=>1,12=>2];$prior=snapshot($op);
+              $f=db(true);$result=consume($f,$op,identity($op),1,$want);$f->close();
+              ck('commit reply unknown no retry',$result==='COMMIT_UNKNOWN');
+              $s=snapshot($op);
+              if($case==='before'){ck('not forwarded all rows unchanged',$s===$prior);}
+              else{ck('server commit all effects durable',$s['claim'][0]['state']==='CONSUMED'&&array_column($s['lines'],'state')===['CONSUMED','CONSUMED']&&array_map(fn($l)=>(int)$l['qty'],$s['lines'])===[4,3]&&array_map(fn($l)=>(int)$l['version'],$s['lines'])===[1,1]);}
+              ck('second independent read stable',snapshot($op)===$s);
+              echo "ATOMIC COMMIT $case $n PASS / 0 FAIL (no retry or compensation)\n";
+          }else exit(77);
+          PHP
+          # Local Unix-socket protocol proxy limited to the disposable DB and exact COMMIT packet.
+          cat > "$qa/proxy.py" <<'PY'
+          import os,sys,socket,select
+          from pathlib import Path
+          assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted" and os.getenv("GITHUB_REF")=="refs/heads/qa/combo-wp-preview-native-20261204"
+          root=Path(os.environ["QA_ATOMIC_DIR"]).resolve()
+          assert root.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
+          mode=sys.argv[1]
+          assert mode in ("before","after")
+          def exact(s,n):
+              data=b""
+              while len(data)<n:
+                  v=s.recv(n-len(data))
+                  if not v:raise EOFError()
+                  data+=v
+              return data
+          def packet(s):
+              h=exact(s,4);n=int.from_bytes(h[:3],"little")
+              assert n<=1048576
+              return h,exact(s,n)
+          front=root/"proxy.sock"
+          with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
+              listener.bind(str(front));listener.listen(1);listener.settimeout(20)
+              (root/"ready").touch()
+              c,_=listener.accept()
+              with c,socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as d:
+                  d.connect("/var/run/mysqld/mysqld.sock");c.settimeout(15);d.settimeout(15)
+                  for i in range(512):
+                      ready,_,_=select.select([c,d],[],[],15)
+                      if not ready:raise TimeoutError()
+                      for src in ready:
+                          h,p=packet(src)
+                          if src is c and h[3]==0 and p[:1]==b"\x03" and p[1:].strip().upper()==b"COMMIT":
+                              if mode=="after":
+                                  d.sendall(h+p);rh,rp=packet(d)
+                                  assert rh[3]==1 and rp[:1]==b"\x00"
+                                  print("PROXY COMMIT OK withheld",flush=True)
+                              else:print("PROXY COMMIT not forwarded",flush=True)
+                              c.shutdown(socket.SHUT_RDWR);sys.exit(0)
+                          (d if src is c else c).sendall(h+p)
+                  raise RuntimeError("COMMIT missing")
+          PY
+          php8.3 -l "$qa/atomic.php"
+          python3 -m py_compile "$qa/proxy.py"
+          php8.3 "$qa/atomic.php" normal | tee "$qa/normal.txt"
+          grep -Fx 'ATOMIC SYNTHETIC STOCK 18 PASS / 0 FAIL' "$qa/normal.txt"
+          for scenario in before after; do
+              rm -f "$qa/ready" "$qa/proxy.sock"
+              timeout 40s python3 "$qa/proxy.py" "$scenario" > "$qa/proxy-$scenario.log" 2>&1 & proxy=$!
+              for i in {1..100}; do [[ ! -f "$qa/ready" ]] || break; sleep .05; done
+              [[ -f "$qa/ready" ]] || exit 1
+              php8.3 "$qa/atomic.php" "$scenario" | tee "$qa/$scenario.txt"
+              wait "$proxy"
+              cat "$qa/proxy-$scenario.log"
+              grep -Fx "ATOMIC COMMIT $scenario 3 PASS / 0 FAIL (no retry or compensation)" "$qa/$scenario.txt"
+          done
+          echo 'R11 SYNTHETIC INNODB 24 PASS / 0 FAIL (not native Woo integration; no deploy)'
